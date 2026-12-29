@@ -1,0 +1,11 @@
+data/
+.venv/
+*.onnx
+__pycache__/
+extension/node_modules/
+extension/dist/
+*.parquet
+.pytest_cache/
+.ruff_cache/
+*.pyc
+.DS_Store

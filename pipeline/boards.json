@@ -1,0 +1,776 @@
+{
+  "verified_at": "2026-12-29T08:35:46.921566+00:00",
+  "total_boards": 128,
+  "total_verified_jobs": 22860,
+  "notes": "Direct-employer public ATS boards verified HTTP 200 with >0 jobs; aggregator jobgether and legacy duplicate stubs excluded.",
+  "boards": [
+    {
+      "ats": "greenhouse",
+      "token": "anthropic",
+      "company": "Anthropic",
+      "verified_job_count": 737
+    },
+    {
+      "ats": "greenhouse",
+      "token": "stripe",
+      "company": "Stripe",
+      "verified_job_count": 720
+    },
+    {
+      "ats": "greenhouse",
+      "token": "databricks",
+      "company": "Databricks",
+      "verified_job_count": 696
+    },
+    {
+      "ats": "greenhouse",
+      "token": "cloudflare",
+      "company": "Cloudflare",
+      "verified_job_count": 536
+    },
+    {
+      "ats": "greenhouse",
+      "token": "purestorage",
+      "company": "Pure Storage",
+      "verified_job_count": 455
+    },
+    {
+      "ats": "greenhouse",
+      "token": "axon",
+      "company": "Axon",
+      "verified_job_count": 444
+    },
+    {
+      "ats": "greenhouse",
+      "token": "mongodb",
+      "company": "MongoDB",
+      "verified_job_count": 433
+    },
+    {
+      "ats": "greenhouse",
+      "token": "doordashusa",
+      "company": "DoorDash",
+      "verified_job_count": 395
+    },
+    {
+      "ats": "greenhouse",
+      "token": "braze",
+      "company": "Braze",
+      "verified_job_count": 387
+    },
+    {
+      "ats": "greenhouse",
+      "token": "datadog",
+      "company": "Datadog",
+      "verified_job_count": 375
+    },
+    {
+      "ats": "greenhouse",
+      "token": "verkada",
+      "company": "Verkada",
+      "verified_job_count": 364
+    },
+    {
+      "ats": "greenhouse",
+      "token": "relativity",
+      "company": "Relativity Space",
+      "verified_job_count": 338
+    },
+    {
+      "ats": "greenhouse",
+      "token": "coreweave",
+      "company": "CoreWeave",
+      "verified_job_count": 334
+    },
+    {
+      "ats": "greenhouse",
+      "token": "samsara",
+      "company": "Samsara",
+      "verified_job_count": 317
+    },
+    {
+      "ats": "greenhouse",
+      "token": "elastic",
+      "company": "Elastic",
+      "verified_job_count": 311
+    },
+    {
+      "ats": "greenhouse",
+      "token": "zscaler",
+      "company": "Zscaler",
+      "verified_job_count": 310
+    },
+    {
+      "ats": "greenhouse",
+      "token": "okta",
+      "company": "Okta",
+      "verified_job_count": 308
+    },
+    {
+      "ats": "greenhouse",
+      "token": "formlabs",
+      "company": "Formlabs",
+      "verified_job_count": 303
+    },
+    {
+      "ats": "greenhouse",
+      "token": "toast",
+      "company": "Toast",
+      "verified_job_count": 299
+    },
+    {
+      "ats": "greenhouse",
+      "token": "waymo",
+      "company": "Waymo",
+      "verified_job_count": 296
+    },
+    {
+      "ats": "greenhouse",
+      "token": "brex",
+      "company": "Brex",
+      "verified_job_count": 283
+    },
+    {
+      "ats": "greenhouse",
+      "token": "onemedical",
+      "company": "One Medical",
+      "verified_job_count": 278
+    },
+    {
+      "ats": "greenhouse",
+      "token": "celonis",
+      "company": "Celonis",
+      "verified_job_count": 254
+    },
+    {
+      "ats": "greenhouse",
+      "token": "roblox",
+      "company": "Roblox",
+      "verified_job_count": 252
+    },
+    {
+      "ats": "greenhouse",
+      "token": "gitlab",
+      "company": "GitLab",
+      "verified_job_count": 244
+    },
+    {
+      "ats": "greenhouse",
+      "token": "flexport",
+      "company": "Flexport",
+      "verified_job_count": 235
+    },
+    {
+      "ats": "greenhouse",
+      "token": "rubrik",
+      "company": "Rubrik",
+      "verified_job_count": 233
+    },
+    {
+      "ats": "greenhouse",
+      "token": "robinhood",
+      "company": "Robinhood",
+      "verified_job_count": 214
+    },
+    {
+      "ats": "greenhouse",
+      "token": "coinbase",
+      "company": "Coinbase",
+      "verified_job_count": 211
+    },
+    {
+      "ats": "greenhouse",
+      "token": "qualtrics",
+      "company": "Qualtrics",
+      "verified_job_count": 208
+    },
+    {
+      "ats": "greenhouse",
+      "token": "airbnb",
+      "company": "Airbnb",
+      "verified_job_count": 198
+    },
+    {
+      "ats": "greenhouse",
+      "token": "affirm",
+      "company": "Affirm",
+      "verified_job_count": 197
+    },
+    {
+      "ats": "greenhouse",
+      "token": "adyen",
+      "company": "Adyen",
+      "verified_job_count": 195
+    },
+    {
+      "ats": "greenhouse",
+      "token": "riotgames",
+      "company": "Riot Games",
+      "verified_job_count": 189
+    },
+    {
+      "ats": "greenhouse",
+      "token": "block",
+      "company": "Block",
+      "verified_job_count": 172
+    },
+    {
+      "ats": "greenhouse",
+      "token": "intercom",
+      "company": "Intercom",
+      "verified_job_count": 171
+    },
+    {
+      "ats": "greenhouse",
+      "token": "fivetran",
+      "company": "Fivetran",
+      "verified_job_count": 170
+    },
+    {
+      "ats": "greenhouse",
+      "token": "reddit",
+      "company": "Reddit",
+      "verified_job_count": 167
+    },
+    {
+      "ats": "greenhouse",
+      "token": "oscar",
+      "company": "Oscar Health",
+      "verified_job_count": 162
+    },
+    {
+      "ats": "greenhouse",
+      "token": "figma",
+      "company": "Figma",
+      "verified_job_count": 152
+    },
+    {
+      "ats": "greenhouse",
+      "token": "scaleai",
+      "company": "Scale AI",
+      "verified_job_count": 151
+    },
+    {
+      "ats": "greenhouse",
+      "token": "lyft",
+      "company": "Lyft",
+      "verified_job_count": 149
+    },
+    {
+      "ats": "greenhouse",
+      "token": "pinterest",
+      "company": "Pinterest",
+      "verified_job_count": 135
+    },
+    {
+      "ats": "greenhouse",
+      "token": "netskope",
+      "company": "Netskope",
+      "verified_job_count": 131
+    },
+    {
+      "ats": "greenhouse",
+      "token": "asana",
+      "company": "Asana",
+      "verified_job_count": 117
+    },
+    {
+      "ats": "greenhouse",
+      "token": "klaviyo",
+      "company": "Klaviyo",
+      "verified_job_count": 112
+    },
+    {
+      "ats": "greenhouse",
+      "token": "twilio",
+      "company": "Twilio",
+      "verified_job_count": 111
+    },
+    {
+      "ats": "greenhouse",
+      "token": "epicgames",
+      "company": "Epic Games",
+      "verified_job_count": 105
+    },
+    {
+      "ats": "greenhouse",
+      "token": "tailscale",
+      "company": "Tailscale",
+      "verified_job_count": 104
+    },
+    {
+      "ats": "greenhouse",
+      "token": "fanduel",
+      "company": "FanDuel",
+      "verified_job_count": 102
+    },
+    {
+      "ats": "greenhouse",
+      "token": "ripple",
+      "company": "Ripple",
+      "verified_job_count": 101
+    },
+    {
+      "ats": "greenhouse",
+      "token": "nuro",
+      "company": "Nuro",
+      "verified_job_count": 99
+    },
+    {
+      "ats": "greenhouse",
+      "token": "grafanalabs",
+      "company": "Grafana Labs",
+      "verified_job_count": 92
+    },
+    {
+      "ats": "greenhouse",
+      "token": "justworks",
+      "company": "Justworks",
+      "verified_job_count": 89
+    },
+    {
+      "ats": "greenhouse",
+      "token": "chainguard",
+      "company": "Chainguard",
+      "verified_job_count": 87
+    },
+    {
+      "ats": "greenhouse",
+      "token": "gusto",
+      "company": "Gusto",
+      "verified_job_count": 85
+    },
+    {
+      "ats": "greenhouse",
+      "token": "dropbox",
+      "company": "Dropbox",
+      "verified_job_count": 84
+    },
+    {
+      "ats": "lever",
+      "token": "gopuff",
+      "company": "Gopuff",
+      "verified_job_count": 759
+    },
+    {
+      "ats": "lever",
+      "token": "lyrahealth",
+      "company": "Lyra Health",
+      "verified_job_count": 420
+    },
+    {
+      "ats": "lever",
+      "token": "palantir",
+      "company": "Palantir",
+      "verified_job_count": 315
+    },
+    {
+      "ats": "lever",
+      "token": "zoox",
+      "company": "Zoox",
+      "verified_job_count": 284
+    },
+    {
+      "ats": "lever",
+      "token": "ro",
+      "company": "Ro",
+      "verified_job_count": 50
+    },
+    {
+      "ats": "lever",
+      "token": "angellist",
+      "company": "AngelList",
+      "verified_job_count": 31
+    },
+    {
+      "ats": "lever",
+      "token": "jumpcloud",
+      "company": "JumpCloud",
+      "verified_job_count": 27
+    },
+    {
+      "ats": "lever",
+      "token": "safe",
+      "company": "Safe Superintelligence",
+      "verified_job_count": 16
+    },
+    {
+      "ats": "lever",
+      "token": "cred",
+      "company": "CRED",
+      "verified_job_count": 15
+    },
+    {
+      "ats": "lever",
+      "token": "outreach",
+      "company": "Outreach",
+      "verified_job_count": 14
+    },
+    {
+      "ats": "lever",
+      "token": "zilliz",
+      "company": "Zilliz",
+      "verified_job_count": 14
+    },
+    {
+      "ats": "lever",
+      "token": "wealthfront",
+      "company": "Wealthfront",
+      "verified_job_count": 13
+    },
+    {
+      "ats": "lever",
+      "token": "rover",
+      "company": "Rover",
+      "verified_job_count": 12
+    },
+    {
+      "ats": "lever",
+      "token": "olo",
+      "company": "Olo",
+      "verified_job_count": 11
+    },
+    {
+      "ats": "lever",
+      "token": "100ms",
+      "company": "100ms",
+      "verified_job_count": 11
+    },
+    {
+      "ats": "lever",
+      "token": "anchorage",
+      "company": "Anchorage Digital",
+      "verified_job_count": 9
+    },
+    {
+      "ats": "lever",
+      "token": "prosper",
+      "company": "Prosper",
+      "verified_job_count": 9
+    },
+    {
+      "ats": "lever",
+      "token": "logrocket",
+      "company": "LogRocket",
+      "verified_job_count": 8
+    },
+    {
+      "ats": "lever",
+      "token": "neon",
+      "company": "Neon",
+      "verified_job_count": 6
+    },
+    {
+      "ats": "lever",
+      "token": "finch",
+      "company": "Finch",
+      "verified_job_count": 6
+    },
+    {
+      "ats": "lever",
+      "token": "crossfit",
+      "company": "CrossFit",
+      "verified_job_count": 6
+    },
+    {
+      "ats": "lever",
+      "token": "dexterity",
+      "company": "Dexterity",
+      "verified_job_count": 5
+    },
+    {
+      "ats": "lever",
+      "token": "kavak",
+      "company": "Kavak",
+      "verified_job_count": 5
+    },
+    {
+      "ats": "lever",
+      "token": "alloy",
+      "company": "Alloy",
+      "verified_job_count": 4
+    },
+    {
+      "ats": "lever",
+      "token": "fly",
+      "company": "Fly.io",
+      "verified_job_count": 1
+    },
+    {
+      "ats": "lever",
+      "token": "tinybird",
+      "company": "Tinybird",
+      "verified_job_count": 1
+    },
+    {
+      "ats": "ashby",
+      "token": "openai",
+      "company": "OpenAI",
+      "verified_job_count": 874
+    },
+    {
+      "ats": "ashby",
+      "token": "snowflake",
+      "company": "Snowflake",
+      "verified_job_count": 392
+    },
+    {
+      "ats": "ashby",
+      "token": "saronic",
+      "company": "Saronic",
+      "verified_job_count": 347
+    },
+    {
+      "ats": "ashby",
+      "token": "harvey",
+      "company": "Harvey",
+      "verified_job_count": 324
+    },
+    {
+      "ats": "ashby",
+      "token": "crusoe",
+      "company": "Crusoe",
+      "verified_job_count": 241
+    },
+    {
+      "ats": "ashby",
+      "token": "applied",
+      "company": "Applied Intuition",
+      "verified_job_count": 234
+    },
+    {
+      "ats": "ashby",
+      "token": "clickhouse",
+      "company": "ClickHouse",
+      "verified_job_count": 230
+    },
+    {
+      "ats": "ashby",
+      "token": "skydio",
+      "company": "Skydio",
+      "verified_job_count": 197
+    },
+    {
+      "ats": "ashby",
+      "token": "sierra",
+      "company": "Sierra",
+      "verified_job_count": 195
+    },
+    {
+      "ats": "ashby",
+      "token": "cognition",
+      "company": "Cognition",
+      "verified_job_count": 188
+    },
+    {
+      "ats": "ashby",
+      "token": "ramp",
+      "company": "Ramp",
+      "verified_job_count": 178
+    },
+    {
+      "ats": "ashby",
+      "token": "notion",
+      "company": "Notion",
+      "verified_job_count": 174
+    },
+    {
+      "ats": "ashby",
+      "token": "formenergy",
+      "company": "Form Energy",
+      "verified_job_count": 168
+    },
+    {
+      "ats": "ashby",
+      "token": "perplexity",
+      "company": "Perplexity",
+      "verified_job_count": 153
+    },
+    {
+      "ats": "ashby",
+      "token": "1x",
+      "company": "1X",
+      "verified_job_count": 144
+    },
+    {
+      "ats": "ashby",
+      "token": "cohere",
+      "company": "Cohere",
+      "verified_job_count": 141
+    },
+    {
+      "ats": "ashby",
+      "token": "wayve",
+      "company": "Wayve",
+      "verified_job_count": 136
+    },
+    {
+      "ats": "ashby",
+      "token": "etched",
+      "company": "Etched",
+      "verified_job_count": 129
+    },
+    {
+      "ats": "ashby",
+      "token": "plaid",
+      "company": "Plaid",
+      "verified_job_count": 126
+    },
+    {
+      "ats": "ashby",
+      "token": "baseten",
+      "company": "Baseten",
+      "verified_job_count": 118
+    },
+    {
+      "ats": "ashby",
+      "token": "lambda",
+      "company": "Lambda",
+      "verified_job_count": 117
+    },
+    {
+      "ats": "ashby",
+      "token": "cerebras",
+      "company": "Cerebras",
+      "verified_job_count": 109
+    },
+    {
+      "ats": "ashby",
+      "token": "langchain",
+      "company": "LangChain",
+      "verified_job_count": 100
+    },
+    {
+      "ats": "ashby",
+      "token": "fireworks",
+      "company": "Fireworks AI",
+      "verified_job_count": 100
+    },
+    {
+      "ats": "ashby",
+      "token": "temporal",
+      "company": "Temporal",
+      "verified_job_count": 97
+    },
+    {
+      "ats": "ashby",
+      "token": "decagon",
+      "company": "Decagon",
+      "verified_job_count": 86
+    },
+    {
+      "ats": "ashby",
+      "token": "n8n",
+      "company": "n8n",
+      "verified_job_count": 78
+    },
+    {
+      "ats": "ashby",
+      "token": "supabase",
+      "company": "Supabase",
+      "verified_job_count": 76
+    },
+    {
+      "ats": "ashby",
+      "token": "modal",
+      "company": "Modal",
+      "verified_job_count": 73
+    },
+    {
+      "ats": "ashby",
+      "token": "whoop",
+      "company": "WHOOP",
+      "verified_job_count": 70
+    },
+    {
+      "ats": "ashby",
+      "token": "exa",
+      "company": "Exa",
+      "verified_job_count": 68
+    },
+    {
+      "ats": "ashby",
+      "token": "genesis",
+      "company": "Genesis Therapeutics",
+      "verified_job_count": 67
+    },
+    {
+      "ats": "ashby",
+      "token": "elevenlabs",
+      "company": "ElevenLabs",
+      "verified_job_count": 65
+    },
+    {
+      "ats": "ashby",
+      "token": "cribl",
+      "company": "Cribl",
+      "verified_job_count": 65
+    },
+    {
+      "ats": "ashby",
+      "token": "1password",
+      "company": "1Password",
+      "verified_job_count": 62
+    },
+    {
+      "ats": "ashby",
+      "token": "ashby",
+      "company": "Ashby",
+      "verified_job_count": 58
+    },
+    {
+      "ats": "ashby",
+      "token": "coderabbit",
+      "company": "CodeRabbit",
+      "verified_job_count": 56
+    },
+    {
+      "ats": "ashby",
+      "token": "helion",
+      "company": "Helion",
+      "verified_job_count": 56
+    },
+    {
+      "ats": "ashby",
+      "token": "benchling",
+      "company": "Benchling",
+      "verified_job_count": 54
+    },
+    {
+      "ats": "ashby",
+      "token": "amplitude",
+      "company": "Amplitude",
+      "verified_job_count": 49
+    },
+    {
+      "ats": "ashby",
+      "token": "render",
+      "company": "Render",
+      "verified_job_count": 48
+    },
+    {
+      "ats": "ashby",
+      "token": "writer",
+      "company": "Writer",
+      "verified_job_count": 46
+    },
+    {
+      "ats": "ashby",
+      "token": "braintrust",
+      "company": "Braintrust",
+      "verified_job_count": 41
+    },
+    {
+      "ats": "ashby",
+      "token": "kalshi",
+      "company": "Kalshi",
+      "verified_job_count": 41
+    },
+    {
+      "ats": "ashby",
+      "token": "hex",
+      "company": "Hex",
+      "verified_job_count": 40
+    }
+  ]
+}
