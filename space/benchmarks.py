@@ -36,15 +36,24 @@ def _fmt_float(value: Any, digits: int = 4) -> str:
     return "—"
 
 
-def _extract_model_row(
+def _fmt_test_n(metrics: dict[str, Any]) -> str:
+    n_samples = metrics.get("n_samples")
+    n_positive = metrics.get("n_positive")
+    if isinstance(n_samples, (int, float)) and isinstance(n_positive, (int, float)):
+        return f"{int(n_samples)} ({int(n_positive)} pos)"
+    if isinstance(n_samples, (int, float)):
+        return f"{int(n_samples)}"
+    return "—"
+
+
+def _row_from_metrics(
     label: str,
     task_label: str,
-    data: dict[str, Any] | None,
+    metrics: dict[str, Any] | None,
     pending_label: str,
-    *,
-    task_key: str | None = None,
+    split_mode: str = "—",
 ) -> dict[str, str]:
-    if not data:
+    if not isinstance(metrics, dict) or not metrics:
         return {
             "Model": label,
             "Task": task_label,
@@ -56,47 +65,6 @@ def _extract_model_row(
             "Test N": "—",
             "Split Mode": "—",
         }
-
-    section: dict[str, Any] = data
-    if task_key:
-        tasks = data.get("tasks")
-        if isinstance(tasks, dict) and isinstance(tasks.get(task_key), dict):
-            section = tasks[task_key]
-        else:
-            return {
-                "Model": label,
-                "Task": task_label,
-                "Status": pending_label,
-                "PR-AUC": pending_label,
-                "Macro-F1": pending_label,
-                "ECE": pending_label,
-                "Brier": pending_label,
-                "Test N": "—",
-                "Split Mode": "—",
-            }
-
-    metrics = section.get("metrics_test_calibrated") or section.get("metrics_test") or {}
-    if not isinstance(metrics, dict) or not metrics:
-        return {
-            "Model": label,
-            "Task": task_label,
-            "Status": pending_label,
-            "PR-AUC": pending_label,
-            "Macro-F1": pending_label,
-            "ECE": pending_label,
-            "Brier": pending_label,
-            "Test N": "—",
-            "Split Mode": str(section.get("split_mode") or "—"),
-        }
-
-    n_samples = metrics.get("n_samples")
-    n_positive = metrics.get("n_positive")
-    test_n = (
-        f"{int(n_samples)} ({int(n_positive)} pos)"
-        if isinstance(n_samples, (int, float)) and isinstance(n_positive, (int, float))
-        else (f"{int(n_samples)}" if isinstance(n_samples, (int, float)) else "—")
-    )
-
     return {
         "Model": label,
         "Task": task_label,
@@ -105,9 +73,18 @@ def _extract_model_row(
         "Macro-F1": _fmt_float(metrics.get("macro_f1")),
         "ECE": _fmt_float(metrics.get("ece")),
         "Brier": _fmt_float(metrics.get("brier_score")),
-        "Test N": test_n,
-        "Split Mode": str(section.get("split_mode") or "—"),
+        "Test N": _fmt_test_n(metrics),
+        "Split Mode": split_mode,
     }
+
+
+def _nested_dict(obj: Any, *keys: str) -> dict[str, Any] | None:
+    cur: Any = obj
+    for key in keys:
+        if not isinstance(cur, dict):
+            return None
+        cur = cur.get(key)
+    return cur if isinstance(cur, dict) else None
 
 
 def load_benchmark_summary(reports_dir: Path | str | None = None) -> dict[str, Any]:
@@ -115,45 +92,128 @@ def load_benchmark_summary(reports_dir: Path | str | None = None) -> dict[str, A
     resolved = discover_reports_dir(reports_dir)
     baseline = _safe_load_json(resolved / "baseline.json") if resolved else None
     teacher = _safe_load_json(resolved / "teacher.json") if resolved else None
-    student = _safe_load_json(resolved / "student.json") if resolved else None
-    onnx_data = None
-    if resolved:
-        onnx_data = _safe_load_json(resolved / "onnx.json") or _safe_load_json(
-            resolved / "latest.json"
-        )
+    distillation = _safe_load_json(resolved / "distillation.json") if resolved else None
+    onnx_data = _safe_load_json(resolved / "onnx_benchmarks.json") if resolved else None
+
+    emscad_base = _nested_dict(baseline, "tasks", "emscad")
+    ats_base = _nested_dict(baseline, "tasks", "ats")
+    emscad_split = str((emscad_base or {}).get("split_mode") or "—")
+    ats_split = str((ats_base or {}).get("split_mode") or "—")
+
+    teacher_model = str((teacher or {}).get("model_name") or "Teacher Encoder")
+    teacher_emscad = _nested_dict(teacher, "metrics_test", "emscad", "temp_scaled_thr_05")
+    teacher_ats = _nested_dict(teacher, "metrics_test", "ats", "temp_scaled_thr_05")
+
+    student_emscad = _nested_dict(
+        distillation, "student_kd_text_only", "metrics_test", "emscad", "temp_scaled_thr_05"
+    )
+    student_ats = _nested_dict(
+        distillation, "student_kd_text_only", "metrics_test", "ats", "temp_scaled_thr_05"
+    )
+    student_fused_emscad = _nested_dict(
+        distillation, "student_kd_late_fusion_calibrated", "metrics_test", "emscad", "opt_f1"
+    )
+    student_fused_ats = _nested_dict(
+        distillation, "student_kd_late_fusion_calibrated", "metrics_test", "ats", "opt_f1"
+    )
+
+    onnx_int8_emscad = _nested_dict(
+        onnx_data, "metrics", "onnx_int8", "emscad_text_temp_scaled", "thr_05"
+    )
+    onnx_int8_ats = _nested_dict(
+        onnx_data, "metrics", "onnx_int8", "ats_text_temp_scaled", "thr_05"
+    )
+    onnx_int8_fused_emscad = _nested_dict(
+        onnx_data, "metrics", "onnx_int8", "emscad_fused_meta", "opt_cal"
+    )
+    onnx_int8_fused_ats = _nested_dict(
+        onnx_data, "metrics", "onnx_int8", "ats_fused_meta", "opt_cal"
+    )
 
     rows: list[dict[str, str]] = [
-        _extract_model_row(
+        _row_from_metrics(
             "TF-IDF + LightGBM Baseline",
             "EMSCAD Scam (Task A)",
-            baseline,
+            _nested_dict(emscad_base, "metrics_test_calibrated"),
             "Pending Phase 0",
-            task_key="emscad",
+            split_mode=emscad_split,
         ),
-        _extract_model_row(
+        _row_from_metrics(
             "TF-IDF + LightGBM Baseline",
             "ATS Ghost Proxy (Task B)",
-            baseline,
+            _nested_dict(ats_base, "metrics_test_calibrated"),
             "Pending Phase 0",
-            task_key="ats",
+            split_mode=ats_split,
         ),
-        _extract_model_row(
-            "Teacher Encoder (ModernBERT / LLM)",
-            "Dual-Task (Ghost / Scam)",
-            teacher,
+        _row_from_metrics(
+            f"Teacher ({teacher_model})",
+            "EMSCAD Scam (Task A)",
+            teacher_emscad,
             "Pending Phase 3",
+            split_mode=emscad_split,
         ),
-        _extract_model_row(
-            "Distilled Student (FP32)",
-            "Dual-Task (Ghost / Scam)",
-            student,
+        _row_from_metrics(
+            f"Teacher ({teacher_model})",
+            "ATS Ghost Proxy (Task B)",
+            teacher_ats,
             "Pending Phase 3",
+            split_mode=ats_split,
         ),
-        _extract_model_row(
-            "Distilled Student (INT8 ONNX)",
-            "Dual-Task (Ghost / Scam)",
-            onnx_data,
+        _row_from_metrics(
+            "Distilled Student (FP32, text)",
+            "EMSCAD Scam (Task A)",
+            student_emscad,
+            "Pending Phase 3",
+            split_mode=emscad_split,
+        ),
+        _row_from_metrics(
+            "Distilled Student (FP32, text)",
+            "ATS Ghost Proxy (Task B)",
+            student_ats,
+            "Pending Phase 3",
+            split_mode=ats_split,
+        ),
+        _row_from_metrics(
+            "Distilled Student (FP32, fused @cal-opt)",
+            "EMSCAD Scam (Task A)",
+            student_fused_emscad,
+            "Pending Phase 3",
+            split_mode=emscad_split,
+        ),
+        _row_from_metrics(
+            "Distilled Student (FP32, fused @cal-opt)",
+            "ATS Ghost Proxy (Task B)",
+            student_fused_ats,
+            "Pending Phase 3",
+            split_mode=ats_split,
+        ),
+        _row_from_metrics(
+            "Distilled Student (INT8 ONNX, text)",
+            "EMSCAD Scam (Task A)",
+            onnx_int8_emscad,
             "Pending Phase 4",
+            split_mode=emscad_split,
+        ),
+        _row_from_metrics(
+            "Distilled Student (INT8 ONNX, text)",
+            "ATS Ghost Proxy (Task B)",
+            onnx_int8_ats,
+            "Pending Phase 4",
+            split_mode=ats_split,
+        ),
+        _row_from_metrics(
+            "Distilled Student (INT8 ONNX, fused @cal-opt)",
+            "EMSCAD Scam (Task A)",
+            onnx_int8_fused_emscad,
+            "Pending Phase 4",
+            split_mode=emscad_split,
+        ),
+        _row_from_metrics(
+            "Distilled Student (INT8 ONNX, fused @cal-opt)",
+            "ATS Ghost Proxy (Task B)",
+            onnx_int8_fused_ats,
+            "Pending Phase 4",
+            split_mode=ats_split,
         ),
     ]
 
@@ -163,24 +223,20 @@ def load_benchmark_summary(reports_dir: Path | str | None = None) -> dict[str, A
             "No `eval/reports/` directory found. Run Phase 0 baseline evaluation "
             "to populate real metrics."
         )
-    elif baseline and isinstance(baseline.get("tasks"), dict):
-        emscad_note = (
-            baseline["tasks"].get("emscad", {}).get("extra_info", {}).get("note")
-            if isinstance(baseline["tasks"].get("emscad"), dict)
-            else None
-        )
-        if isinstance(emscad_note, str) and emscad_note.strip():
-            caveats.append(f"**EMSCAD (Task A):** {emscad_note.strip()}")
-        ats_note = (
-            baseline["tasks"].get("ats", {}).get("extra_info", {}).get("split_caveat")
-            if isinstance(baseline["tasks"].get("ats"), dict)
-            else None
-        )
-        if isinstance(ats_note, str) and ats_note.strip():
-            caveats.append(f"**ATS Ghost Proxy (Task B):** {ats_note.strip()}")
+    else:
+        emscad_note = _nested_dict(emscad_base, "extra_info")
+        if emscad_note and isinstance(emscad_note.get("note"), str):
+            caveats.append(f"**EMSCAD (Task A):** {emscad_note['note'].strip()}")
+        ats_note = _nested_dict(ats_base, "extra_info")
+        if ats_note and isinstance(ats_note.get("split_caveat"), str):
+            caveats.append(f"**ATS Ghost Proxy (Task B):** {ats_note['split_caveat'].strip()}")
 
     generated_at = (
-        str(baseline.get("generated_at")) if baseline and baseline.get("generated_at") else None
+        str(onnx_data.get("generated_at"))
+        if onnx_data and onnx_data.get("generated_at")
+        else (
+            str(baseline.get("generated_at")) if baseline and baseline.get("generated_at") else None
+        )
     )
 
     columns = [
@@ -202,12 +258,29 @@ def load_benchmark_summary(reports_dir: Path | str | None = None) -> dict[str, A
     notes_lines = [
         "### Evaluation & Trade-off Notes",
         "- Only **real metrics** parsed from `eval/reports/*.json` are displayed above.",
-        "- Uncompleted phases explicitly show `Pending Phase 3` / `Pending Phase 4`.",
-        "- All metrics shown are **post-calibration** (`metrics_test_calibrated`, "
-        "Platt scaling fit strictly on the held-out calibration split).",
+        "- Uncompleted phases explicitly show their pending phase label.",
+        "- Calibration (Temperature Scaling / Platt Scaling) and optimal F1 thresholds are fit "
+        "**strictly on the held-out calibration split**.",
     ]
+    if onnx_data:
+        sizes = _nested_dict(onnx_data, "sizes") or {}
+        i8_par = _nested_dict(onnx_data, "parity", "fp32_pytorch_vs_onnx_int8") or {}
+        f1_drop = _nested_dict(onnx_data, "parity", "f1_drop") or {}
+        py_lat = _nested_dict(onnx_data, "latency", "python_ort_cpu", "onnx_int8") or {}
+        nd_lat = _nested_dict(onnx_data, "latency", "node_ort_wasm", "onnx_int8") or {}
+        notes_lines.append(
+            f"- **INT8 ONNX ({onnx_data.get('quant_type', 'INT8')}):** "
+            f"`{_fmt_float(sizes.get('onnx_int8_mb'), 2)} MB` "
+            f"(`{_fmt_float(sizes.get('compression_ratio_vs_pytorch'), 2)}x` smaller vs PyTorch), "
+            f"min Spearman ρ = `{_fmt_float(i8_par.get('spearman_rho_min'), 4)}`, "
+            f"max Macro-F1 drop = `{_fmt_float(f1_drop.get('max_drop'), 4)}`, "
+            f"Python ORT CPU p50/p95 = `{_fmt_float(py_lat.get('warm_p50_ms'), 1)}/"
+            f"{_fmt_float(py_lat.get('warm_p95_ms'), 1)} ms`, "
+            f"Node ORT WASM p50/p95 = `{_fmt_float(nd_lat.get('warm_p50_ms'), 1)}/"
+            f"{_fmt_float(nd_lat.get('warm_p95_ms'), 1)} ms` (512 tokens)."
+        )
     if generated_at:
-        notes_lines.append(f"- Baseline report generated: `{generated_at}`")
+        notes_lines.append(f"- Latest report generated: `{generated_at}`")
     for caveat in caveats:
         notes_lines.append(f"- {caveat}")
 

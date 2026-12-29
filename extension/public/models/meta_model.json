@@ -1,43 +1,59 @@
 {
   "version": "1.0.0",
-  "model_name": "ghost-job-detector-v1",
-  "is_placeholder": true,
+  "model_name": "all-minilm-l6-v2-ghost-scam-v1",
+  "is_placeholder": false,
   "max_length": 512,
   "head_tokens": 256,
   "tail_tokens": 256,
-  "temperature": { "scam": 1.0, "ghost": 1.0 },
+  "temperature": {
+    "scam": 1.3728148517938665,
+    "ghost": 6.262959927750661
+  },
   "scam_head": {
-    "intercept": -1.6,
+    "intercept": -2.751188189105256,
     "weights": {
-      "text_scam_logit": 1.0,
-      "has_compensation": -0.2,
-      "description_len_log": -0.1,
-      "has_company_logo": -0.1,
-      "remote_flag": 0.1,
-      "urgent_language_score": 1.8,
-      "free_email_domain": 1.4
+      "text_scam_logit": 0.4053807876688124,
+      "has_compensation": 0.3184221294300422,
+      "description_len_log": -0.1543549042353361,
+      "has_company_logo": -0.04646339696045707,
+      "remote_flag": -0.0054624086522144285,
+      "urgent_language_score": -9.478736309115804e-05,
+      "free_email_domain": 0.0
     },
     "platt_a": 1.0,
     "platt_b": 0.0
   },
   "ghost_head": {
-    "intercept": -1.2,
+    "intercept": -0.6099045433670521,
     "weights": {
-      "text_ghost_logit": 1.0,
-      "days_open_log": 0.65,
-      "repost_signal": 1.1,
-      "ats_missing": 1.5,
-      "has_compensation": -0.4,
-      "boilerplate_ratio": 0.7,
-      "description_len_log": -0.1
+      "text_ghost_logit": 1.603703621848858,
+      "has_compensation": 0.0,
+      "description_len_log": 0.0,
+      "remote_flag": 0.0,
+      "boilerplate_ratio": 0.0,
+      "urgent_language_score": 0.0,
+      "repost_signal": 0.6,
+      "ats_missing": 1.2
     },
     "platt_a": 1.0,
     "platt_b": 0.0
   },
   "feature_stats": {
-    "days_open_log": { "mean": 2.5, "std": 1.2 },
-    "description_len_log": { "mean": 7.0, "std": 0.9 },
-    "boilerplate_ratio": { "mean": 0.25, "std": 0.2 }
+    "days_open_log": {
+      "mean": 4.202569099071857,
+      "std": 1.2932984568855632
+    },
+    "description_len_log": {
+      "mean": 8.26135782685695,
+      "std": 0.7351956511482176
+    },
+    "boilerplate_ratio": {
+      "mean": 0.06315191559465805,
+      "std": 0.07839507497781925
+    }
   },
-  "thresholds": { "low": 0.35, "high": 0.65 }
+  "thresholds": {
+    "low": 0.35,
+    "high": 0.65
+  }
 }

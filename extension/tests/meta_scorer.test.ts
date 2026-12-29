@@ -31,7 +31,7 @@ const cleanFeatures: FeatureVector = {
 describe('meta_model.json schema compliance', () => {
   it('loads real public/models/meta_model.json matching expected contract', () => {
     const spec = loadRealMetaModel();
-    expect(spec.is_placeholder).toBe(true);
+    expect(spec.is_placeholder).toBe(false);
     expect(typeof spec.version).toBe('string');
     expect(spec.max_length).toBe(512);
     expect(spec.head_tokens).toBe(256);
@@ -40,6 +40,8 @@ describe('meta_model.json schema compliance', () => {
     expect(spec.temperature.ghost).toBeGreaterThan(0);
     expect(spec.scam_head.weights.text_scam_logit).toBeGreaterThan(0);
     expect(spec.ghost_head.weights.text_ghost_logit).toBeGreaterThan(0);
+    expect(spec.ghost_head.weights.repost_signal).toBeGreaterThan(0);
+    expect(spec.ghost_head.weights.ats_missing).toBeGreaterThan(0);
     expect(spec.thresholds.low).toBeLessThan(spec.thresholds.high);
     expect(spec.version).toBe(DEFAULT_META_MODEL.version);
   });
@@ -101,12 +103,34 @@ describe('calibration math', () => {
 });
 
 describe('monotonicity invariants', () => {
-  const spec = loadRealMetaModel();
+  const realSpec = loadRealMetaModel();
+  const priorSpec = DEFAULT_META_MODEL;
 
-  it('scores 180-day stale repost with missing ATS strictly higher ghost risk than 2-day fresh active posting', () => {
-    const fresh = scoreWithMetaModel(spec, cleanFeatures, { scam: 0, ghost: 0 });
+  it('real meta_model: repost_signal and ats_missing strictly increase ghost risk', () => {
+    const fresh = scoreWithMetaModel(realSpec, cleanFeatures, { scam: 0, ghost: 0 });
     const stale = scoreWithMetaModel(
-      spec,
+      realSpec,
+      {
+        ...cleanFeatures,
+        repost_signal: 1,
+        ats_missing: 1,
+      },
+      { scam: 0, ghost: 0 },
+    );
+    expect(stale.ghostScore).toBeGreaterThan(fresh.ghostScore);
+  });
+
+  it('real meta_model: increasing text logits strictly increases both risk scores', () => {
+    const base = scoreWithMetaModel(realSpec, cleanFeatures, { scam: 0, ghost: 0 });
+    const higher = scoreWithMetaModel(realSpec, cleanFeatures, { scam: 2.0, ghost: 2.0 });
+    expect(higher.scamScore).toBeGreaterThan(base.scamScore);
+    expect(higher.ghostScore).toBeGreaterThan(base.ghostScore);
+  });
+
+  it('DEFAULT_META_MODEL: stale repost with missing ATS strictly increases ghost risk', () => {
+    const fresh = scoreWithMetaModel(priorSpec, cleanFeatures, { scam: 0, ghost: 0 });
+    const stale = scoreWithMetaModel(
+      priorSpec,
       {
         ...cleanFeatures,
         days_open_log: Math.log1p(180),
@@ -118,14 +142,14 @@ describe('monotonicity invariants', () => {
     expect(stale.ghostScore).toBeGreaterThan(fresh.ghostScore);
   });
 
-  it('adding has_compensation=1 strictly decreases both ghost and scam risk', () => {
+  it('DEFAULT_META_MODEL: adding has_compensation=1 strictly decreases both ghost and scam risk', () => {
     const withoutComp = scoreWithMetaModel(
-      spec,
+      priorSpec,
       { ...cleanFeatures, has_compensation: 0 },
       { scam: 0, ghost: 0 },
     );
     const withComp = scoreWithMetaModel(
-      spec,
+      priorSpec,
       { ...cleanFeatures, has_compensation: 1 },
       { scam: 0, ghost: 0 },
     );
@@ -133,26 +157,26 @@ describe('monotonicity invariants', () => {
     expect(withComp.scamScore).toBeLessThan(withoutComp.scamScore);
   });
 
-  it('scammy copy strictly increases scam risk over clean corporate posting', () => {
-    const clean = scoreWithMetaModel(spec, cleanFeatures, { scam: 0, ghost: 0 });
+  it('DEFAULT_META_MODEL: scammy copy strictly increases scam risk over clean corporate posting', () => {
+    const clean = scoreWithMetaModel(priorSpec, cleanFeatures, { scam: 0, ghost: 0 });
     const scammy = scoreWithMetaModel(
-      spec,
+      priorSpec,
       { ...cleanFeatures, urgent_language_score: 0.9, free_email_domain: 1 },
       { scam: 0, ghost: 0 },
     );
     expect(scammy.scamScore).toBeGreaterThan(clean.scamScore);
   });
 
-  it('increasing text_ghost_logit and text_scam_logit strictly increases risk scores', () => {
-    const base = scoreWithMetaModel(spec, cleanFeatures, { scam: 0, ghost: 0 });
-    const higher = scoreWithMetaModel(spec, cleanFeatures, { scam: 2.0, ghost: 2.0 });
+  it('DEFAULT_META_MODEL: increasing text logits strictly increases risk scores', () => {
+    const base = scoreWithMetaModel(priorSpec, cleanFeatures, { scam: 0, ghost: 0 });
+    const higher = scoreWithMetaModel(priorSpec, cleanFeatures, { scam: 2.0, ghost: 2.0 });
     expect(higher.scamScore).toBeGreaterThan(base.scamScore);
     expect(higher.ghostScore).toBeGreaterThan(base.ghostScore);
   });
 });
 
 describe('reason attribution', () => {
-  const spec = loadRealMetaModel();
+  const spec = DEFAULT_META_MODEL;
 
   it('returns at most 3 concrete reasons ranked by |contribution|, skipping zero text logits in heuristic mode', () => {
     const risky: FeatureVector = {

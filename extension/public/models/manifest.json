@@ -1,0 +1,35 @@
+{
+  "model_version": "1.0.0",
+  "model_name": "all-minilm-l6-v2-ghost-scam-v1",
+  "opset": 17,
+  "quant_type": "QInt8",
+  "per_channel": true,
+  "source_ckpt": "data/artifacts/student_fp32",
+  "generated_at": "2026-12-29T11:16:47.109581+00:00",
+  "id2label": {
+    "0": "scam",
+    "1": "ghost"
+  },
+  "files": {
+    "student_int8.onnx": {
+      "sha256": "56df1c7068008e9b109048328f1d180dd4547b1e874bc1fe4d3d48eec45caa03",
+      "size_bytes": 23167096
+    },
+    "meta_model.json": {
+      "sha256": "007b87ccfdca4ab86ffc24cf5011e466b033bfc266449e65ee66c5375c564b37",
+      "size_bytes": 1456
+    },
+    "tokenizer.json": {
+      "sha256": "d241a60d5e8f04cc1b2b3e9ef7a4921b27bf526d9f6050ab90f9267a1f9e5c66",
+      "size_bytes": 711396
+    },
+    "tokenizer_config.json": {
+      "sha256": "872b6936be955bc3aea75ed599264d865626d68feede7e58b01e378e6332bd74",
+      "size_bytes": 594
+    },
+    "config.json": {
+      "sha256": "99e94cf5d77021bf3e02491d115902c640b09403d52a669100c6093eab8d2729",
+      "size_bytes": 919
+    }
+  }
+}

@@ -100,9 +100,13 @@ def test_meta_model_json_matches_extension_copy() -> None:
         (REPO_ROOT / "extension/public/models/meta_model.json").read_text(encoding="utf-8")
     )
     space_meta = json.loads((SPACE_DIR / "models/meta_model.json").read_text(encoding="utf-8"))
+    artifact_meta = json.loads(
+        (REPO_ROOT / "data/artifacts/meta_model.json").read_text(encoding="utf-8")
+    )
     assert space_meta == ext_meta
-    assert space_meta == DEFAULT_META_MODEL
-    assert space_meta["is_placeholder"] is True
+    assert space_meta == artifact_meta
+    assert space_meta["is_placeholder"] is False
+    assert space_meta["version"] == DEFAULT_META_MODEL["version"]
 
 
 def test_calibration_math_and_parity_with_ts_fixtures() -> None:
@@ -371,8 +375,8 @@ def test_ghost_job_scorer_fallback_and_mocked_onnx(tmp_path: Path) -> None:
     onnx_scorer = GhostJobScorer(models_dir=SPACE_DIR / "models", session=sess, tokenizer=tok)
     assert onnx_scorer.backend == "onnxruntime-cpu"
     assert onnx_scorer.model_mode == "onnx"
-    assert onnx_scorer.is_placeholder_model is True
-    assert onnx_scorer.notice is not None
+    assert onnx_scorer.is_placeholder_model is False
+    assert onnx_scorer.notice is None
 
     out_onnx = onnx_scorer.score(
         {"title": "Staff Eng", "company": "Acme", "description": "Real posting", "daysOpen": 4}
@@ -409,6 +413,42 @@ def test_ghost_job_scorer_fallback_and_mocked_onnx(tmp_path: Path) -> None:
     assert out_err["modelMode"] == "heuristic_fallback"
     assert out_err["backend"] == "metadata-only"
     assert "boom" in (out_err["notice"] or "")
+
+    # Missing meta_model.json still triggers DEFAULT_META_MODEL placeholder notice.
+    placeholder_scorer = GhostJobScorer(models_dir=tmp_path, session=sess, tokenizer=tok)
+    assert placeholder_scorer.is_placeholder_model is True
+    assert placeholder_scorer.notice is not None
+
+
+def test_real_staged_onnx_model_loads_cleanly() -> None:
+    scorer = GhostJobScorer(models_dir=SPACE_DIR / "models")
+    assert scorer.is_placeholder_model is False
+    assert scorer.model_mode == "onnx"
+    assert scorer.backend == "onnxruntime-cpu"
+    assert scorer.notice is None
+
+    for ex in EXAMPLES:
+        out = scorer.score(
+            {
+                "title": ex["title"],
+                "company": ex["company"],
+                "location": ex["location"],
+                "description": ex["description"],
+                "daysOpen": ex["days_open"],
+                "reposted": ex["reposted"],
+                "hasCompensation": ex["has_compensation"],
+                "hasCompanyLogo": ex["has_company_logo"],
+            }
+        )
+        assert out["modelMode"] == "onnx"
+        assert out["backend"] == "onnxruntime-cpu"
+        assert out["isPlaceholder"] is False
+        for key in ("ghostScore", "scamScore", "overallScore"):
+            val = float(out[key])
+            assert math.isfinite(val)
+            assert 0.0 <= val <= 1.0
+        assert math.isfinite(float(out["textLogits"]["scam"]))
+        assert math.isfinite(float(out["textLogits"]["ghost"]))
 
 
 @pytest.mark.parametrize(
@@ -584,20 +624,40 @@ def test_fetch_ats_posting_mocked_responses() -> None:
 def test_benchmarks_uses_real_baseline_and_handles_missing_dir(tmp_path: Path) -> None:
     summary = load_benchmark_summary()
     baseline = json.loads((REPO_ROOT / "eval/reports/baseline.json").read_text(encoding="utf-8"))
+    teacher = json.loads((REPO_ROOT / "eval/reports/teacher.json").read_text(encoding="utf-8"))
+    distill = json.loads((REPO_ROOT / "eval/reports/distillation.json").read_text(encoding="utf-8"))
     emscad_pr_auc = f"{baseline['tasks']['emscad']['metrics_test_calibrated']['pr_auc']:.4f}"
     ats_ece = f"{baseline['tasks']['ats']['metrics_test_calibrated']['ece']:.4f}"
+    teacher_pr_auc = f"{teacher['metrics_test']['emscad']['temp_scaled_thr_05']['pr_auc']:.4f}"
+    student_emscad_m = distill["student_kd_text_only"]["metrics_test"]["emscad"][
+        "temp_scaled_thr_05"
+    ]
+    student_pr_auc = f"{student_emscad_m['pr_auc']:.4f}"
 
     rows_by_key = {(r["Model"], r["Task"]): r for r in summary["rows"]}
     emscad_row = rows_by_key[("TF-IDF + LightGBM Baseline", "EMSCAD Scam (Task A)")]
     ats_row = rows_by_key[("TF-IDF + LightGBM Baseline", "ATS Ghost Proxy (Task B)")]
-    teacher_row = rows_by_key[("Teacher Encoder (ModernBERT / LLM)", "Dual-Task (Ghost / Scam)")]
-    onnx_row = rows_by_key[("Distilled Student (INT8 ONNX)", "Dual-Task (Ghost / Scam)")]
+    teacher_row = rows_by_key[(f"Teacher ({teacher['model_name']})", "EMSCAD Scam (Task A)")]
+    student_row = rows_by_key[("Distilled Student (FP32, text)", "EMSCAD Scam (Task A)")]
+    onnx_row = rows_by_key[("Distilled Student (INT8 ONNX, text)", "EMSCAD Scam (Task A)")]
+
     assert emscad_row["PR-AUC"] == emscad_pr_auc
     assert ats_row["ECE"] == ats_ece
-    assert teacher_row["Status"] == "Pending Phase 3"
-    assert onnx_row["Status"] == "Pending Phase 4"
-    assert "Pending Phase 3" in summary["markdown"]
-    assert "Pending Phase 4" in summary["markdown"]
+    assert teacher_row["Status"] == "Verified"
+    assert teacher_row["PR-AUC"] == teacher_pr_auc
+    assert student_row["Status"] == "Verified"
+    assert student_row["PR-AUC"] == student_pr_auc
+
+    onnx_report_path = REPO_ROOT / "eval/reports/onnx_benchmarks.json"
+    if onnx_report_path.is_file():
+        onnx_data = json.loads(onnx_report_path.read_text(encoding="utf-8"))
+        onnx_emscad_m = onnx_data["metrics"]["onnx_int8"]["emscad_text_temp_scaled"]["thr_05"]
+        expected_onnx_pr = f"{onnx_emscad_m['pr_auc']:.4f}"
+        assert onnx_row["Status"] == "Verified"
+        assert onnx_row["PR-AUC"] == expected_onnx_pr
+        assert "Pending Phase 4" not in summary["markdown"]
+    else:
+        assert onnx_row["Status"] == "Pending Phase 4"
 
     # Missing directory fallback + corrupt JSON resilience.
     empty_summary = load_benchmark_summary(tmp_path / "does_not_exist")
