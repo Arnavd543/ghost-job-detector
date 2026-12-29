@@ -1,0 +1,63 @@
+{
+  "manifest_version": 3,
+  "name": "Ghost Job & Scam Detector",
+  "version": "1.0.0",
+  "description": "Calibrated, privacy-preserving on-device detection of ghost jobs and employment scams.",
+  "permissions": ["offscreen", "storage"],
+  "host_permissions": [
+    "*://*.linkedin.com/*",
+    "*://boards.greenhouse.io/*",
+    "*://job-boards.greenhouse.io/*",
+    "https://boards-api.greenhouse.io/*",
+    "*://jobs.lever.co/*",
+    "https://api.lever.co/*",
+    "*://jobs.ashbyhq.com/*",
+    "https://api.ashbyhq.com/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "Ghost Job Detector",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.linkedin.com/jobs/*",
+        "*://boards.greenhouse.io/*",
+        "*://job-boards.greenhouse.io/*",
+        "*://jobs.lever.co/*",
+        "*://jobs.ashbyhq.com/*"
+      ],
+      "js": ["content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["transformers/*", "models/*"],
+      "matches": [
+        "https://*.linkedin.com/*",
+        "https://boards.greenhouse.io/*",
+        "https://job-boards.greenhouse.io/*",
+        "https://jobs.lever.co/*",
+        "https://jobs.ashbyhq.com/*"
+      ]
+    }
+  ],
+  "content_security_policy": {
+    "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self';"
+  }
+}

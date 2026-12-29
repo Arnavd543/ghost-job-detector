@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Ghost Job &amp; Scam Detector</title>
+    <link rel="stylesheet" href="./src/popup/popup.css" />
+  </head>
+  <body>
+    <main class="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="logo-dot"></span>
+          <h1>Ghost Job Detector</h1>
+        </div>
+        <span id="runtime-pill" class="runtime-pill">Loading...</span>
+      </header>
+
+      <section class="section">
+        <h2 class="section-title">Current Page Analysis</h2>
+        <div id="current-result">
+          <p class="empty-state">Checking active tab...</p>
+        </div>
+      </section>
+
+      <section class="section">
+        <h2 class="section-title">Paste Job Description</h2>
+        <form id="manual-form" class="manual-form">
+            <input
+              id="manual-title"
+              type="text"
+              placeholder="Optional job title (e.g. Senior Backend Engineer)"
+              autocomplete="off"
+            />
+            <textarea
+              id="manual-text"
+              placeholder="Paste a job description here to test ghost &amp; scam risk locally..."
+            ></textarea>
+            <p id="manual-error" class="error-text hidden"></p>
+            <div class="btn-row">
+              <button id="clear-cache-btn" type="button" class="ghost-btn">Clear Cache</button>
+              <button id="analyze-btn" type="submit" class="primary">Analyze Text</button>
+            </div>
+        </form>
+        <div id="manual-result" class="hidden"></div>
+      </section>
+    </main>
+    <script type="module" src="./src/popup/popup.ts"></script>
+  </body>
+</html>

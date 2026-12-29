@@ -1,0 +1,213 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_META_MODEL,
+  getRiskTier,
+  scoreWithMetaModel,
+  sigmoid,
+  standardize,
+} from '../src/meta_scorer';
+import type { FeatureVector, MetaModelSpec } from '../src/types';
+
+function loadRealMetaModel(): MetaModelSpec {
+  const path = resolve(process.cwd(), 'public/models/meta_model.json');
+  return JSON.parse(readFileSync(path, 'utf-8')) as MetaModelSpec;
+}
+
+const cleanFeatures: FeatureVector = {
+  days_open_log: Math.log1p(2),
+  has_compensation: 1,
+  description_len_log: Math.log1p(2000),
+  has_company_logo: 1,
+  remote_flag: 0,
+  urgent_language_score: 0,
+  free_email_domain: 0,
+  boilerplate_ratio: 0.05,
+  repost_signal: 0,
+  ats_missing: 0,
+};
+
+describe('meta_model.json schema compliance', () => {
+  it('loads real public/models/meta_model.json matching expected contract', () => {
+    const spec = loadRealMetaModel();
+    expect(spec.is_placeholder).toBe(true);
+    expect(typeof spec.version).toBe('string');
+    expect(spec.max_length).toBe(512);
+    expect(spec.head_tokens).toBe(256);
+    expect(spec.tail_tokens).toBe(256);
+    expect(spec.temperature.scam).toBeGreaterThan(0);
+    expect(spec.temperature.ghost).toBeGreaterThan(0);
+    expect(spec.scam_head.weights.text_scam_logit).toBeGreaterThan(0);
+    expect(spec.ghost_head.weights.text_ghost_logit).toBeGreaterThan(0);
+    expect(spec.thresholds.low).toBeLessThan(spec.thresholds.high);
+    expect(spec.version).toBe(DEFAULT_META_MODEL.version);
+  });
+});
+
+describe('calibration math', () => {
+  it('handles selective standardization and zero-std guard', () => {
+    const stats = { days_open_log: { mean: 2.5, std: 1.2 }, zero_std: { mean: 3, std: 0 } };
+    expect(standardize('days_open_log', 3.7, stats)).toBeCloseTo(1.0, 6);
+    expect(standardize('zero_std', 4.2, stats)).toBe(4.2);
+    expect(standardize('unlisted_feature', 0.8, stats)).toBe(0.8);
+  });
+
+  it('applies temperature scaling and Platt scaling accurately', () => {
+    const minimalSpec: MetaModelSpec = {
+      version: 'test',
+      model_name: 'test',
+      max_length: 512,
+      head_tokens: 256,
+      tail_tokens: 256,
+      temperature: { scam: 2.0, ghost: 4.0 },
+      scam_head: {
+        intercept: 0.1,
+        weights: { text_scam_logit: 1.0 },
+        platt_a: 1.5,
+        platt_b: -0.2,
+      },
+      ghost_head: {
+        intercept: 0.0,
+        weights: { text_ghost_logit: 1.0, days_open_log: 0.5 },
+        platt_a: 0.8,
+        platt_b: 0.3,
+      },
+      feature_stats: {
+        days_open_log: { mean: 2.0, std: 2.0 },
+      },
+      thresholds: { low: 0.35, high: 0.65 },
+    };
+
+    const features: FeatureVector = { ...cleanFeatures, days_open_log: 4.0 };
+    const result = scoreWithMetaModel(minimalSpec, features, { scam: 2.0, ghost: 4.0 });
+
+    const expectedScam = sigmoid(1.5 * (0.1 + 2.0 / 2.0) - 0.2);
+    const expectedGhost = sigmoid(0.8 * (0.0 + 4.0 / 4.0 + 0.5 * ((4.0 - 2.0) / 2.0)) + 0.3);
+    expect(result.scamScore).toBeCloseTo(expectedScam, 6);
+    expect(result.ghostScore).toBeCloseTo(expectedGhost, 6);
+    expect(result.overallScore).toBeCloseTo(Math.max(expectedScam, expectedGhost), 6);
+  });
+
+  it('maps risk tiers according to thresholds', () => {
+    const t = { low: 0.35, high: 0.65 };
+    expect(getRiskTier(0.1, t)).toBe('low');
+    expect(getRiskTier(0.349, t)).toBe('low');
+    expect(getRiskTier(0.35, t)).toBe('medium');
+    expect(getRiskTier(0.649, t)).toBe('medium');
+    expect(getRiskTier(0.65, t)).toBe('high');
+    expect(getRiskTier(0.95, t)).toBe('high');
+  });
+});
+
+describe('monotonicity invariants', () => {
+  const spec = loadRealMetaModel();
+
+  it('scores 180-day stale repost with missing ATS strictly higher ghost risk than 2-day fresh active posting', () => {
+    const fresh = scoreWithMetaModel(spec, cleanFeatures, { scam: 0, ghost: 0 });
+    const stale = scoreWithMetaModel(
+      spec,
+      {
+        ...cleanFeatures,
+        days_open_log: Math.log1p(180),
+        repost_signal: 1,
+        ats_missing: 1,
+      },
+      { scam: 0, ghost: 0 },
+    );
+    expect(stale.ghostScore).toBeGreaterThan(fresh.ghostScore);
+  });
+
+  it('adding has_compensation=1 strictly decreases both ghost and scam risk', () => {
+    const withoutComp = scoreWithMetaModel(
+      spec,
+      { ...cleanFeatures, has_compensation: 0 },
+      { scam: 0, ghost: 0 },
+    );
+    const withComp = scoreWithMetaModel(
+      spec,
+      { ...cleanFeatures, has_compensation: 1 },
+      { scam: 0, ghost: 0 },
+    );
+    expect(withComp.ghostScore).toBeLessThan(withoutComp.ghostScore);
+    expect(withComp.scamScore).toBeLessThan(withoutComp.scamScore);
+  });
+
+  it('scammy copy strictly increases scam risk over clean corporate posting', () => {
+    const clean = scoreWithMetaModel(spec, cleanFeatures, { scam: 0, ghost: 0 });
+    const scammy = scoreWithMetaModel(
+      spec,
+      { ...cleanFeatures, urgent_language_score: 0.9, free_email_domain: 1 },
+      { scam: 0, ghost: 0 },
+    );
+    expect(scammy.scamScore).toBeGreaterThan(clean.scamScore);
+  });
+
+  it('increasing text_ghost_logit and text_scam_logit strictly increases risk scores', () => {
+    const base = scoreWithMetaModel(spec, cleanFeatures, { scam: 0, ghost: 0 });
+    const higher = scoreWithMetaModel(spec, cleanFeatures, { scam: 2.0, ghost: 2.0 });
+    expect(higher.scamScore).toBeGreaterThan(base.scamScore);
+    expect(higher.ghostScore).toBeGreaterThan(base.ghostScore);
+  });
+});
+
+describe('reason attribution', () => {
+  const spec = loadRealMetaModel();
+
+  it('returns at most 3 concrete reasons ranked by |contribution|, skipping zero text logits in heuristic mode', () => {
+    const risky: FeatureVector = {
+      days_open_log: Math.log1p(120),
+      has_compensation: 1,
+      description_len_log: Math.log1p(1500),
+      has_company_logo: 1,
+      remote_flag: 1,
+      urgent_language_score: 0.75,
+      free_email_domain: 1,
+      boilerplate_ratio: 0.8,
+      repost_signal: 1,
+      ats_missing: 1,
+    };
+    const result = scoreWithMetaModel(
+      spec,
+      risky,
+      { scam: 0, ghost: 0 },
+      {
+        modelMode: 'heuristic_fallback',
+        daysOpen: 120,
+        compensationText: '$120k - $150k',
+      },
+    );
+
+    expect(result.reasons.length).toBeLessThanOrEqual(3);
+    expect(result.reasons.length).toBe(3);
+
+    for (let i = 1; i < result.reasons.length; i++) {
+      expect(Math.abs(result.reasons[i - 1]!.contribution)).toBeGreaterThanOrEqual(
+        Math.abs(result.reasons[i]!.contribution) - 1e-9,
+      );
+    }
+
+    for (const reason of result.reasons) {
+      expect(reason.feature).not.toBe('text_ghost_logit');
+      expect(reason.feature).not.toBe('text_scam_logit');
+      expect(reason.direction).toBe(reason.contribution >= 0 ? 'increases_risk' : 'decreases_risk');
+      expect(reason.detail.length).toBeGreaterThan(5);
+    }
+
+    const features = result.reasons.map((r) => r.feature);
+    expect(features).toContain('ats_missing');
+    expect(features).toContain('free_email_domain');
+  });
+
+  it('includes concrete details for days open, salary, and free email', () => {
+    const result = scoreWithMetaModel(
+      spec,
+      { ...cleanFeatures, days_open_log: Math.log1p(90), free_email_domain: 1, has_compensation: 1 },
+      { scam: 0, ghost: 0 },
+      { modelMode: 'heuristic_fallback', daysOpen: 90, compensationText: '$100k - $130k' },
+    );
+    const details = result.reasons.map((r) => r.detail).join(' | ');
+    expect(details).toContain('webmail');
+    expect(details).toContain('90 days');
+  });
+});

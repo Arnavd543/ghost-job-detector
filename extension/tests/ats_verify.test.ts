@@ -1,0 +1,158 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { clearAtsCache, parseAtsTarget, verifyAtsLiveness } from '../src/ats_verify';
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+describe('parseAtsTarget', () => {
+  it('parses Greenhouse, Lever, and Ashby targets', () => {
+    const ghClassic = parseAtsTarget('https://boards.greenhouse.io/acme/jobs/123456');
+    expect(ghClassic).toEqual({
+      platform: 'greenhouse',
+      boardToken: 'acme',
+      jobId: '123456',
+      endpointUrl: 'https://boards-api.greenhouse.io/v1/boards/acme/jobs/123456',
+    });
+
+    const ghModern = parseAtsTarget('https://job-boards.greenhouse.io/acme/jobs/654321');
+    expect(ghModern?.endpointUrl).toBe(
+      'https://boards-api.greenhouse.io/v1/boards/acme/jobs/654321',
+    );
+
+    const ghQuery = parseAtsTarget('https://boards.greenhouse.io/acme?gh_jid=999');
+    expect(ghQuery?.jobId).toBe('999');
+
+    const lever = parseAtsTarget('https://jobs.lever.co/acme/abcd-1234-efgh');
+    expect(lever).toEqual({
+      platform: 'lever',
+      boardToken: 'acme',
+      jobId: 'abcd-1234-efgh',
+      endpointUrl: 'https://api.lever.co/v0/postings/acme/abcd-1234-efgh',
+    });
+
+    const ashby = parseAtsTarget('https://jobs.ashbyhq.com/acme/job-uuid-123');
+    expect(ashby).toEqual({
+      platform: 'ashby',
+      boardToken: 'acme',
+      jobId: 'job-uuid-123',
+      endpointUrl: 'https://api.ashbyhq.com/posting-api/job-board/acme?includeCompensation=true',
+    });
+  });
+
+  it('returns null for LinkedIn and malformed URLs', () => {
+    expect(parseAtsTarget('https://www.linkedin.com/jobs/view/12345/')).toBeNull();
+    expect(parseAtsTarget('not-a-url')).toBeNull();
+    expect(parseAtsTarget('https://boards.greenhouse.io/acme')).toBeNull();
+  });
+});
+
+describe('verifyAtsLiveness', () => {
+  beforeEach(() => {
+    clearAtsCache();
+  });
+
+  it('handles Greenhouse 200 active, 404 missing, 429 and 500 errors without throwing', async () => {
+    const target = parseAtsTarget('https://boards.greenhouse.io/acme/jobs/101')!;
+
+    const okFetch = vi.fn().mockResolvedValue(
+      jsonResponse({
+        first_published: '2026-05-01T00:00:00Z',
+        pay_input_ranges: [{ min_cents: 10000000 }],
+      }),
+    );
+    const active = await verifyAtsLiveness(target, { fetchFn: okFetch, bypassCache: true });
+    expect(active.status).toBe('active');
+    expect(active.postedAt).toBe('2026-05-01T00:00:00Z');
+    expect(active.hasCompensation).toBe(true);
+
+    const missingFetch = vi.fn().mockResolvedValue(new Response('', { status: 404 }));
+    const missing = await verifyAtsLiveness(target, { fetchFn: missingFetch, bypassCache: true });
+    expect(missing.status).toBe('missing');
+
+    const rateFetch = vi.fn().mockResolvedValue(new Response('', { status: 429 }));
+    const rateErr = await verifyAtsLiveness(target, { fetchFn: rateFetch, bypassCache: true });
+    expect(rateErr.status).toBe('error');
+
+    const serverFetch = vi.fn().mockResolvedValue(new Response('', { status: 500 }));
+    const serverErr = await verifyAtsLiveness(target, { fetchFn: serverFetch, bypassCache: true });
+    expect(serverErr.status).toBe('error');
+  });
+
+  it('handles Lever 200 active and 404 missing', async () => {
+    const target = parseAtsTarget('https://jobs.lever.co/acme/lever-id-1')!;
+    const createdAt = Date.parse('2026-04-10T10:00:00Z');
+
+    const okFetch = vi.fn().mockResolvedValue(
+      jsonResponse({ createdAt, salaryRange: { min: 120000, max: 160000 } }),
+    );
+    const active = await verifyAtsLiveness(target, { fetchFn: okFetch, bypassCache: true });
+    expect(active.status).toBe('active');
+    expect(active.postedAt).toBe('2026-04-10T10:00:00.000Z');
+    expect(active.hasCompensation).toBe(true);
+
+    const missingFetch = vi.fn().mockResolvedValue(new Response('', { status: 404 }));
+    const missing = await verifyAtsLiveness(target, { fetchFn: missingFetch, bypassCache: true });
+    expect(missing.status).toBe('missing');
+  });
+
+  it('handles Ashby board lookup (found -> active, absent -> missing)', async () => {
+    const targetFound = parseAtsTarget('https://jobs.ashbyhq.com/acme/job-a')!;
+    const targetMissing = parseAtsTarget('https://jobs.ashbyhq.com/acme/job-z')!;
+
+    const boardPayload = {
+      jobs: [
+        {
+          id: 'job-a',
+          publishedAt: '2026-05-15T12:00:00Z',
+          compensation: { compensationTierSummary: '$150K - $190K' },
+        },
+      ],
+    };
+    const fetchFn = vi.fn().mockImplementation(() => Promise.resolve(jsonResponse(boardPayload)));
+
+    const found = await verifyAtsLiveness(targetFound, { fetchFn, bypassCache: true });
+    expect(found.status).toBe('active');
+    expect(found.postedAt).toBe('2026-05-15T12:00:00Z');
+    expect(found.hasCompensation).toBe(true);
+
+    const missing = await verifyAtsLiveness(targetMissing, { fetchFn, bypassCache: true });
+    expect(missing.status).toBe('missing');
+  });
+
+  it('aborts cleanly on timeout without hanging', async () => {
+    const target = parseAtsTarget('https://boards.greenhouse.io/acme/jobs/slow')!;
+    const hangingFetch = vi.fn().mockImplementation((_url: string, init?: RequestInit) => {
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          const err = new Error('The operation was aborted.');
+          err.name = 'AbortError';
+          reject(err);
+        });
+      });
+    });
+
+    const res = await verifyAtsLiveness(target, {
+      fetchFn: hangingFetch,
+      timeoutMs: 30,
+      bypassCache: true,
+    });
+    expect(res.status).toBe('error');
+    expect(res.message).toMatch(/timed out/i);
+  });
+
+  it('caches active/missing results in memory within TTL', async () => {
+    const target = parseAtsTarget('https://boards.greenhouse.io/acme/jobs/cached-1')!;
+    const fetchFn = vi.fn().mockResolvedValue(jsonResponse({ first_published: '2026-06-01' }));
+
+    const first = await verifyAtsLiveness(target, { fetchFn, nowMs: 1000, cacheTtlMs: 60_000 });
+    const second = await verifyAtsLiveness(target, { fetchFn, nowMs: 2000, cacheTtlMs: 60_000 });
+
+    expect(first.status).toBe('active');
+    expect(second.status).toBe('active');
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+  });
+});
