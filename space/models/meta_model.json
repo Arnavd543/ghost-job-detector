@@ -1,0 +1,43 @@
+{
+  "version": "1.0.0",
+  "model_name": "ghost-job-detector-v1",
+  "is_placeholder": true,
+  "max_length": 512,
+  "head_tokens": 256,
+  "tail_tokens": 256,
+  "temperature": { "scam": 1.0, "ghost": 1.0 },
+  "scam_head": {
+    "intercept": -1.6,
+    "weights": {
+      "text_scam_logit": 1.0,
+      "has_compensation": -0.2,
+      "description_len_log": -0.1,
+      "has_company_logo": -0.1,
+      "remote_flag": 0.1,
+      "urgent_language_score": 1.8,
+      "free_email_domain": 1.4
+    },
+    "platt_a": 1.0,
+    "platt_b": 0.0
+  },
+  "ghost_head": {
+    "intercept": -1.2,
+    "weights": {
+      "text_ghost_logit": 1.0,
+      "days_open_log": 0.65,
+      "repost_signal": 1.1,
+      "ats_missing": 1.5,
+      "has_compensation": -0.4,
+      "boilerplate_ratio": 0.7,
+      "description_len_log": -0.1
+    },
+    "platt_a": 1.0,
+    "platt_b": 0.0
+  },
+  "feature_stats": {
+    "days_open_log": { "mean": 2.5, "std": 1.2 },
+    "description_len_log": { "mean": 7.0, "std": 0.9 },
+    "boilerplate_ratio": { "mean": 0.25, "std": 0.2 }
+  },
+  "thresholds": { "low": 0.35, "high": 0.65 }
+}
