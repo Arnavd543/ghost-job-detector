@@ -157,13 +157,27 @@ function describeFeature(
             : 'Posting active or ATS check not required',
       };
     case 'has_compensation':
+      if (rawValue > 0) {
+        if (direction === 'increases_risk') {
+          return {
+            label: 'Compensation pattern',
+            detail: context?.compensationText
+              ? `Listed compensation (${context.compensationText}) slightly elevated risk under learned model weights`
+              : 'Listed compensation slightly elevated risk under learned model weights',
+          };
+        }
+        return {
+          label: 'Salary disclosed',
+          detail: context?.compensationText
+            ? `Compensation listed (${context.compensationText})`
+            : 'Pay range or compensation explicitly listed',
+        };
+      }
       return {
-        label: rawValue > 0 ? 'Salary disclosed' : 'No salary disclosed',
+        label: 'No salary disclosed',
         detail:
-          rawValue > 0
-            ? context?.compensationText
-              ? `Compensation listed (${context.compensationText})`
-              : 'Pay range or compensation explicitly listed'
+          direction === 'decreases_risk'
+            ? 'No compensation listed'
             : 'Missing compensation range increases uncertainty',
       };
     case 'boilerplate_ratio': {

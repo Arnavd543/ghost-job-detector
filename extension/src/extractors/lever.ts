@@ -9,6 +9,8 @@ import {
   queryFirstText,
 } from './utils';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function parseLeverIds(url: string): {
   atsBoardToken?: string;
   atsJobId?: string;
@@ -18,9 +20,10 @@ export function parseLeverIds(url: string): {
     const segments = parsed.pathname.split('/').filter(Boolean);
     // jobs.lever.co/{site}/{postingId} (may have trailing /apply)
     if (segments.length >= 2) {
+      const candidateId = segments[1]!;
       return {
         atsBoardToken: segments[0],
-        atsJobId: segments[1],
+        atsJobId: UUID_RE.test(candidateId) ? candidateId : undefined,
       };
     }
     return {
@@ -32,8 +35,12 @@ export function parseLeverIds(url: string): {
 }
 
 export function extractLeverJob(doc: Document, url: string): ExtractedJob | null {
-  const jsonLd = parseJsonLdJobPosting(doc);
   const { atsBoardToken, atsJobId } = parseLeverIds(url);
+  if (!atsJobId) {
+    return null;
+  }
+
+  const jsonLd = parseJsonLdJobPosting(doc);
 
   const title =
     queryFirstText(doc, ['.posting-headline h2', '.posting-headline h1', 'h1', 'h2']) ||

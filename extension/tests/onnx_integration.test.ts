@@ -3,13 +3,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { PreTrainedTokenizer, env as transformersEnv } from '@huggingface/transformers';
 import * as ort from 'onnxruntime-web';
 import { describe, expect, it } from 'vitest';
 import type { MetaModelSpec } from '../src/types';
-
-transformersEnv.allowRemoteModels = false;
-transformersEnv.useBrowserCache = false;
+import { type TokenizerJson, WordPieceTokenizer } from '../src/wordpiece';
 
 const DIST_DIR = resolve(process.cwd(), 'dist');
 const MODELS_DIR = join(DIST_DIR, 'models');
@@ -73,18 +70,23 @@ describe('staged ONNX model & WASM runtime integration (dist/)', () => {
   });
 
   it('loads dist/models/student_int8.onnx via local onnxruntime-web WASM and runs real inference', async () => {
+    // In Node, onnxruntime-web resolves to ort.node.min.mjs which loads the non-JSEP
+    // ort-wasm-simd-threaded.{mjs,wasm} binary from node_modules/onnxruntime-web/dist/.
+    // The browser extension bundle ships only the JSEP runtime in dist/transformers/.
+    expect(existsSync(join(DIST_DIR, 'transformers/ort-wasm-simd-threaded.jsep.wasm'))).toBe(true);
+    expect(existsSync(join(DIST_DIR, 'transformers/ort-wasm-simd-threaded.jsep.mjs'))).toBe(true);
+
     ort.env.wasm.numThreads = 1;
     ort.env.wasm.proxy = false;
-    ort.env.wasm.wasmPaths = pathToFileURL(join(DIST_DIR, 'transformers') + '/').href;
+    ort.env.wasm.wasmPaths = pathToFileURL(
+      resolve(process.cwd(), 'node_modules/onnxruntime-web/dist') + '/',
+    ).href;
 
     const modelBytes = new Uint8Array(readFileSync(join(MODELS_DIR, 'student_int8.onnx')));
     const tokenizerJson = JSON.parse(
       readFileSync(join(MODELS_DIR, 'tokenizer.json'), 'utf-8'),
-    ) as Record<string, unknown>;
-    const tokenizerConfig = JSON.parse(
-      readFileSync(join(MODELS_DIR, 'tokenizer_config.json'), 'utf-8'),
-    ) as Record<string, unknown>;
-    const tokenizer = new PreTrainedTokenizer(tokenizerJson, tokenizerConfig);
+    ) as TokenizerJson;
+    const tokenizer = new WordPieceTokenizer(tokenizerJson);
 
     const session = await ort.InferenceSession.create(modelBytes, {
       executionProviders: ['wasm'],

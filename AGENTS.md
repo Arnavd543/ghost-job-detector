@@ -129,6 +129,30 @@ Every phase must add or maintain tests across five tiers:
   * *Symptom:* Running `onnxruntime-web` WASM tests inside Vitest's default `jsdom` environment breaks typed-array/WASM loading.
   * *Root cause:* `extension/vitest.config.ts` defaults to `environment: 'jsdom'`.
   * *Fix:* Add `// @vitest-environment node` at the top of `extension/tests/onnx_integration.test.ts` and configure `wasmPaths` to `pathToFileURL(dist/transformers/)`.
+* **Train-Serve Text Formatting & `cls_token_id` Truncation Parity (2026-12-30):**
+  * *Symptom:* Browser/Space text inputs diverged from training text format (`company` header and `8,000`-char cap) and risked dropping `[CLS]`/`[SEP]` when special token IDs were not passed.
+  * *Root cause:* `training/dataset.py` formats strictly as `f"{title.strip()}\n{description.strip()}"` up to `32,000` chars; `truncate_head_tail_token_ids` only preserves special tokens when `cls_token_id`/`sep_token_id` are supplied.
+  * *Fix:* Aligned `extension/src/inference.ts` and `space/scorer.py` to `${title.trim()}\n${description.trim()}` (max `32,000` chars, no company prefix) and always pass `cls_token_id`/`sep_token_id` from the active tokenizer.
+* **`has_compensation` Sign Constraint & Unknown `days_open_log` Neutralization (2026-12-30):**
+  * *Symptom:* Unconstrained logistic meta-regression can assign a positive weight to `has_compensation` (confounded by ATS vendor salary-disclosure rates), and defaulting unknown `daysOpen` to hardcoded `2.5` against a real train mean of `4.2026` injected a `-0.596` ghost-score bias.
+  * *Root cause:* Vendor confounding in `meta_model.json` and stale fallback constant mismatched with `feature_stats.days_open_log.mean`.
+  * *Fix:* Enforce `has_compensation <= 0.0` (and scam-head sign constraints) in `training/fusion.py`, and neutralize unknown `daysOpen` to `active_spec.feature_stats.days_open_log.mean` in both `space/scorer.py` and `extension/src/inference.ts` (exact `0.0` z-score contribution).
+* **WebGPU / ONNX Runtime `session.run()` Concurrency & Tensor Leaks (2026-12-30):**
+  * *Symptom:* Concurrent tab messages hitting the offscreen document risk overlapping `session.run()` calls on shared WebGPU/WASM execution buffers and leaking `BigInt64Array` / GPU tensors.
+  * *Root cause:* `onnxruntime-web` `InferenceSession.run()` is not safely re-entrant across concurrent calls, and input/output tensors require explicit `.dispose()`.
+  * *Fix:* Wrap `session.run()` in a promise-chain mutex (`withInferMutex`) in `extension/src/inference.ts` and call `tensor.dispose?.()` on every feed and output tensor in `finally`.
+* **JSEP-Only WASM Bundling & `dedupeOrtWasmPlugin` (2026-12-30):**
+  * *Symptom:* Bundling all 4 ORT WASM variants plus Vite's duplicate `assets/ort-wasm*.wasm` copy inflated `extension/dist/` to `111.06 MiB` and `offscreen.js` to `1.24 MB`.
+  * *Root cause:* `@huggingface/transformers` dependency bloat and `onnxruntime-web` referencing `.wasm` via `new URL(..., import.meta.url)`.
+  * *Fix:* Removed `@huggingface/transformers`, copied only `ort-wasm-simd-threaded.jsep.{wasm,mjs}` in `extension/scripts/build.mjs`, and kept `dedupeOrtWasmPlugin` in `extension/vite.config.ts` to redirect references to `transformers/ort-wasm-simd-threaded.jsep.wasm` (`dist/` now `51.21 MiB`, `offscreen.js` `426.2 KiB`).
+* **Pure-TS WordPiece `added_tokens` & `\f`/`\v` Control-Char Parity (2026-12-30):**
+  * *Symptom:* Naive JS regex tokenization splits `added_tokens` incorrectly and treats `\f`/`\v` as whitespace (since JS `\s` matches them), diverging from Rust `tokenizers` `BertNormalizer`.
+  * *Root cause:* `BertNormalizer` classifies `\f`/`\v` as Unicode `Cc` control chars (stripped, keeping only `\t`, `\n`, `\r`) and matches `added_tokens` longest-first prior to normalization.
+  * *Fix:* `extension/src/wordpiece.ts` splits `added_tokens` longest-first before `normalize()` and strips all `[\p{Cc}\p{Cf}]` except `\t`/`\n`/`\r`, verified by `extension/tests/wordpiece_parity.test.ts`.
+* **Lever `lists` & Greenhouse `min_cents` Extraction Quirks (2026-12-30):**
+  * *Symptom:* Lever postings omit key requirements/compensation stored inside the `lists` array, and Greenhouse pay-range payloads report salary in `min_cents`/`max_cents` integers.
+  * *Root cause:* Vendor JSON schema differences between board list and detail endpoints.
+  * *Fix:* Concatenate Lever `lists` section text/items and divide Greenhouse `min_cents` by `100.0` in both `pipeline/ats_poller.py` and `space/ats_fetch.py`.
 
 ---
 
@@ -193,7 +217,7 @@ Do **not** build everything at once. Complete each phase's exit gate before star
   * Thin Service Worker router + `chrome.storage.session` cache + optional live ATS check
   * `offscreen.html` running `@huggingface/transformers` + `onnxruntime-web` with locally bundled `.wasm` assets (`dist/transformers/`, zero CDN URLs) and WebGPU → WASM fallback
   * Clean inline risk badge + expandable top-3 contributing reasons
-* **Exit Gate:** `npm run typecheck && npm run build && npm test` passes (`56/56`, real WASM integration test against `dist/models/student_int8.onnx`).
+* **Exit Gate:** `npm run typecheck && npm run build && npm test` passes (`81/81`, real WASM integration test against `dist/models/student_int8.onnx`).
 
 ### Phase 6 — Hugging Face Space Demo & Portfolio Polish *(Local complete; public HF Space push pending)*
 * **Build:** Free Hugging Face Space app (`space/`) reusing the exact staged quantized ONNX artifacts and `space/reports/*.json` benchmarks (`space/app.py` tested locally, 26 passed).

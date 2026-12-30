@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -10,11 +12,44 @@ from urllib.parse import parse_qs, quote, urlparse
 import httpx
 
 try:
-    from .scorer import detect_compensation, detect_remote, html_to_clean_text
+    from .scorer import (
+        detect_compensation,
+        detect_remote,
+        html_to_clean_text,
+        parse_iso_days_open,
+    )
 except ImportError:
-    from scorer import detect_compensation, detect_remote, html_to_clean_text
+    from scorer import (
+        detect_compensation,
+        detect_remote,
+        html_to_clean_text,
+        parse_iso_days_open,
+    )
 
 DEFAULT_TIMEOUT_S = 6.0
+MAX_RESPONSE_BYTES = 15 * 1024 * 1024  # 15 MB
+
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+_SHARED_CLIENT: httpx.Client | None = None
+
+
+def _get_shared_client() -> httpx.Client:
+    global _SHARED_CLIENT
+    if _SHARED_CLIENT is None or _SHARED_CLIENT.is_closed:
+        _SHARED_CLIENT = httpx.Client(timeout=DEFAULT_TIMEOUT_S, follow_redirects=True)
+    return _SHARED_CLIENT
+
+
+def close_shared_client() -> None:
+    """Close and clear the lazily initialized module-level httpx.Client."""
+    global _SHARED_CLIENT
+    if _SHARED_CLIENT is not None and not _SHARED_CLIENT.is_closed:
+        _SHARED_CLIENT.close()
+    _SHARED_CLIENT = None
 
 
 @dataclass(frozen=True)
@@ -53,8 +88,12 @@ def parse_ats_url(url: str) -> AtsTarget | None:
     if host in ("boards.greenhouse.io", "job-boards.greenhouse.io"):
         board_token: str | None = None
         job_id: str | None = None
-        query_job_id = (parse_qs(parsed.query).get("gh_jid") or [None])[0]
-        if "jobs" in segments:
+        qs = parse_qs(parsed.query)
+        query_job_id = (qs.get("gh_jid") or [None])[0]
+        if segments[:2] == ["embed", "job_app"]:
+            board_token = (qs.get("for") or [None])[0]
+            job_id = (qs.get("token") or [None])[0]
+        elif "jobs" in segments:
             jobs_idx = segments.index("jobs")
             if jobs_idx >= 1 and jobs_idx + 1 < len(segments):
                 board_token = segments[jobs_idx - 1]
@@ -79,6 +118,8 @@ def parse_ats_url(url: str) -> AtsTarget | None:
         if len(segments) < 2:
             return None
         board_token, job_id = segments[0], segments[1]
+        if not _UUID_RE.match(job_id):
+            return None
         return AtsTarget(
             platform="lever",
             board_token=board_token,
@@ -93,6 +134,8 @@ def parse_ats_url(url: str) -> AtsTarget | None:
         if len(segments) < 2:
             return None
         board_token, job_id = segments[0], segments[1]
+        if not _UUID_RE.match(job_id):
+            return None
         return AtsTarget(
             platform="ashby",
             board_token=board_token,
@@ -106,36 +149,38 @@ def parse_ats_url(url: str) -> AtsTarget | None:
     return None
 
 
-def _parse_iso_days_open(posted_at: str | None, now_dt: datetime) -> float | None:
-    if not posted_at:
+def _to_number(value: Any) -> float | int | None:
+    if isinstance(value, bool) or value is None:
         return None
-    raw = posted_at.strip()
-    if raw.endswith("Z"):
-        raw = f"{raw[:-1]}+00:00"
-    try:
-        dt = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=UTC)
-    diff_days = (now_dt - dt.astimezone(UTC)).total_seconds() / 86_400.0
-    if diff_days < -1 or diff_days > 3650:
-        return None
-    return max(0.0, round(diff_days, 1))
+    if isinstance(value, (int, float)):
+        return value
+    return None
 
 
 def _format_salary_range(raw: Any) -> str | None:
     if not isinstance(raw, dict):
         return None
-    currency = str(raw.get("currency") or "").strip()
-    lo = raw.get("min")
-    hi = raw.get("max")
+    currency = str(raw.get("currency_type") or raw.get("currency") or "").strip()
+    min_cents = _to_number(raw.get("min_cents"))
+    max_cents = _to_number(raw.get("max_cents"))
+    lo = (min_cents / 100.0) if min_cents is not None else _to_number(raw.get("min"))
+    hi = (max_cents / 100.0) if max_cents is not None else _to_number(raw.get("max"))
     interval = str(raw.get("interval") or "").strip()
+
+    def _fmt(val: float | int) -> str:
+        if isinstance(val, float) and val.is_integer():
+            return f"{int(val):,}"
+        if isinstance(val, int):
+            return f"{val:,}"
+        return f"{val:,.2f}"
+
     if lo is not None and hi is not None:
-        base = f"{currency} {lo} - {hi}".strip()
+        base = f"{currency} {_fmt(lo)} - {_fmt(hi)}".strip()
         return f"{base} {interval}".strip()
     if lo is not None:
-        return f"{currency} {lo} {interval}".strip()
+        return f"{currency} {_fmt(lo)} {interval}".strip()
+    if hi is not None:
+        return f"{currency} {_fmt(hi)} {interval}".strip()
     return None
 
 
@@ -154,7 +199,7 @@ def _parse_greenhouse_job(
         if isinstance(payload.get("updated_at"), str)
         else None
     )
-    days_open = _parse_iso_days_open(posted_at, now_dt)
+    days_open = parse_iso_days_open(posted_at, now_dt)
 
     pay_ranges = payload.get("pay_input_ranges")
     salary_range = payload.get("salary_range")
@@ -188,8 +233,38 @@ def _parse_lever_job(
     company = target.board_token
     categories = payload.get("categories")
     location = str(categories.get("location") or "").strip() if isinstance(categories, dict) else ""
-    raw_desc = payload.get("descriptionPlain") or payload.get("description") or ""
-    description = html_to_clean_text(str(raw_desc))
+    parts: list[str] = []
+    desc_plain = payload.get("descriptionPlain")
+    if isinstance(desc_plain, str) and desc_plain.strip():
+        parts.append(html_to_clean_text(desc_plain))
+    elif isinstance(payload.get("description"), str):
+        cleaned = html_to_clean_text(payload["description"])
+        if cleaned:
+            parts.append(cleaned)
+
+    lists_field = payload.get("lists")
+    if isinstance(lists_field, list):
+        for section in lists_field:
+            if not isinstance(section, dict):
+                continue
+            heading = str(section.get("text") or "").strip()
+            if heading:
+                parts.append(heading)
+            content = section.get("content")
+            if isinstance(content, str):
+                sec_text = html_to_clean_text(content)
+                if sec_text:
+                    parts.append(sec_text)
+
+    add_plain = payload.get("additionalPlain")
+    if isinstance(add_plain, str) and add_plain.strip():
+        parts.append(html_to_clean_text(add_plain))
+    elif isinstance(payload.get("additional"), str):
+        cleaned_add = html_to_clean_text(payload["additional"])
+        if cleaned_add:
+            parts.append(cleaned_add)
+
+    description = "\n".join(parts)
 
     created_at = payload.get("createdAt")
     posted_at: str | None = None
@@ -198,7 +273,7 @@ def _parse_lever_job(
             posted_at = datetime.fromtimestamp(created_at / 1000.0, tz=UTC).isoformat()
         except (OverflowError, OSError, ValueError):
             posted_at = None
-    days_open = _parse_iso_days_open(posted_at, now_dt)
+    days_open = parse_iso_days_open(posted_at, now_dt)
 
     salary_range = payload.get("salaryRange")
     detected_comp = detect_compensation(description)
@@ -244,7 +319,7 @@ def _parse_ashby_job(
     raw_desc = matched.get("descriptionPlain") or matched.get("descriptionHtml") or ""
     description = html_to_clean_text(str(raw_desc))
     posted_at = matched.get("publishedAt") if isinstance(matched.get("publishedAt"), str) else None
-    days_open = _parse_iso_days_open(posted_at, now_dt)
+    days_open = parse_iso_days_open(posted_at, now_dt)
 
     comp_obj = matched.get("compensation")
     comp_text: str | None = None
@@ -331,16 +406,105 @@ def fetch_ats_posting(
             message=msg,
         )
 
-    owns_client = client is None
-    http_client = (
-        client if client is not None else httpx.Client(timeout=timeout_s, follow_redirects=True)
-    )
+    http_client = client if client is not None else _get_shared_client()
     try:
-        response = http_client.get(
+        with http_client.stream(
+            "GET",
             target.endpoint_url,
             headers={"Accept": "application/json"},
             timeout=timeout_s,
-        )
+        ) as response:
+            code = response.status_code
+            if code in (404, 410):
+                msg = f"ATS returned HTTP {code} (posting no longer listed)."
+                return FetchedPosting(
+                    status="missing",
+                    platform=target.platform,
+                    endpoint_url=target.endpoint_url,
+                    job=None,
+                    ats_verification=_make_verification(
+                        status="missing", checked_at_ms=checked_at_ms, message=msg, target=target
+                    ),
+                    http_status=code,
+                    message=msg,
+                )
+            if code == 429:
+                msg = "ATS rate limit reached (HTTP 429)."
+                return FetchedPosting(
+                    status="error",
+                    platform=target.platform,
+                    endpoint_url=target.endpoint_url,
+                    job=None,
+                    ats_verification=_make_verification(
+                        status="error", checked_at_ms=checked_at_ms, message=msg, target=target
+                    ),
+                    http_status=code,
+                    message=msg,
+                )
+            if code >= 400:
+                msg = f"ATS returned HTTP {code}."
+                return FetchedPosting(
+                    status="error",
+                    platform=target.platform,
+                    endpoint_url=target.endpoint_url,
+                    job=None,
+                    ats_verification=_make_verification(
+                        status="error", checked_at_ms=checked_at_ms, message=msg, target=target
+                    ),
+                    http_status=code,
+                    message=msg,
+                )
+
+            content_length = response.headers.get("Content-Length")
+            if content_length is not None:
+                try:
+                    if int(content_length) > MAX_RESPONSE_BYTES:
+                        msg = (
+                            f"ATS response exceeds maximum allowed size "
+                            f"({MAX_RESPONSE_BYTES // (1024 * 1024)} MB)."
+                        )
+                        return FetchedPosting(
+                            status="error",
+                            platform=target.platform,
+                            endpoint_url=target.endpoint_url,
+                            job=None,
+                            ats_verification=_make_verification(
+                                status="error",
+                                checked_at_ms=checked_at_ms,
+                                message=msg,
+                                target=target,
+                            ),
+                            http_status=code,
+                            message=msg,
+                        )
+                except ValueError:
+                    pass
+
+            chunks: list[bytes] = []
+            total_bytes = 0
+            for chunk in response.iter_bytes():
+                total_bytes += len(chunk)
+                if total_bytes > MAX_RESPONSE_BYTES:
+                    msg = (
+                        f"ATS response exceeds maximum allowed size "
+                        f"({MAX_RESPONSE_BYTES // (1024 * 1024)} MB)."
+                    )
+                    return FetchedPosting(
+                        status="error",
+                        platform=target.platform,
+                        endpoint_url=target.endpoint_url,
+                        job=None,
+                        ats_verification=_make_verification(
+                            status="error",
+                            checked_at_ms=checked_at_ms,
+                            message=msg,
+                            target=target,
+                        ),
+                        http_status=code,
+                        message=msg,
+                    )
+                chunks.append(chunk)
+            raw_body = b"".join(chunks)
     except httpx.TimeoutException:
         msg = f"ATS request timed out after {timeout_s:.1f}s."
         return FetchedPosting(
@@ -367,54 +531,10 @@ def fetch_ats_posting(
             http_status=None,
             message=msg,
         )
-    finally:
-        if owns_client:
-            http_client.close()
-
-    code = response.status_code
-    if code in (404, 410):
-        msg = f"ATS returned HTTP {code} (posting no longer listed)."
-        return FetchedPosting(
-            status="missing",
-            platform=target.platform,
-            endpoint_url=target.endpoint_url,
-            job=None,
-            ats_verification=_make_verification(
-                status="missing", checked_at_ms=checked_at_ms, message=msg, target=target
-            ),
-            http_status=code,
-            message=msg,
-        )
-    if code == 429:
-        msg = "ATS rate limit reached (HTTP 429)."
-        return FetchedPosting(
-            status="error",
-            platform=target.platform,
-            endpoint_url=target.endpoint_url,
-            job=None,
-            ats_verification=_make_verification(
-                status="error", checked_at_ms=checked_at_ms, message=msg, target=target
-            ),
-            http_status=code,
-            message=msg,
-        )
-    if code >= 400:
-        msg = f"ATS returned HTTP {code}."
-        return FetchedPosting(
-            status="error",
-            platform=target.platform,
-            endpoint_url=target.endpoint_url,
-            job=None,
-            ats_verification=_make_verification(
-                status="error", checked_at_ms=checked_at_ms, message=msg, target=target
-            ),
-            http_status=code,
-            message=msg,
-        )
 
     try:
-        payload = response.json()
-    except ValueError:
+        payload = json.loads(raw_body)
+    except (ValueError, UnicodeDecodeError):
         msg = "ATS returned invalid JSON."
         return FetchedPosting(
             status="error",

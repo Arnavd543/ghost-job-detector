@@ -65,6 +65,9 @@ function setupChromeMock() {
         clear: vi.fn(async () => {
           sessionStore.clear();
         }),
+        remove: vi.fn(async (key: string) => {
+          sessionStore.delete(key);
+        }),
       },
     },
   };
@@ -163,5 +166,208 @@ describe('background offscreen singleton and session cache', () => {
     expect(data.overallScore).toBeGreaterThanOrEqual(0);
     expect(data.overallScore).toBeLessThanOrEqual(1);
     expect(data.contentHash.length).toBe(64);
+  });
+
+  it('does NOT cache scoreKey when modelMode is heuristic_fallback due to ONNX inference failure', async () => {
+    const { sendMessage, sessionStore } = setupChromeMock();
+    sendMessage.mockImplementation(async (msg: { type: string; contentHash?: string; job?: ExtractedJob }) => {
+      if (msg.type === 'OFFSCREEN_SCORE_REQUEST') {
+        return {
+          ok: true,
+          data: {
+            ...makeFakeScore(msg.contentHash ?? 'hash', msg.job?.title),
+            modelMode: 'heuristic_fallback',
+            notice: 'ONNX inference failed (boom); fell back to heuristic scoring.',
+          },
+        };
+      }
+      return { ok: true, data: null };
+    });
+
+    const job: ExtractedJob = {
+      platform: 'linkedin',
+      url: 'https://www.linkedin.com/jobs/view/99',
+      title: 'Staff Engineer',
+      company: 'Acme',
+      description: 'Lead architecture across services.',
+      extractedAt: Date.now(),
+    };
+    const sender = { tab: { id: 7 } } as chrome.runtime.MessageSender;
+
+    const first = await handleBackgroundMessage({ type: 'SCORE_JOB', job, skipAts: true }, sender);
+    expect(first.ok).toBe(true);
+    const scoreKeys = Array.from(sessionStore.keys()).filter((k) => k.startsWith('score:'));
+    expect(scoreKeys).toEqual([]);
+    expect(sessionStore.has('tab:7')).toBe(true);
+
+    // Next request must re-hit offscreen instead of serving a stale fallback cache entry
+    await handleBackgroundMessage({ type: 'SCORE_JOB', job, skipAts: true }, sender);
+    expect(sendMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('recovers from chrome.storage.session.set quota error by clearing and retrying once', async () => {
+    const { chromeMock, sessionStore } = setupChromeMock();
+    let failOnce = true;
+    chromeMock.storage.session.set = vi.fn(async (items: Record<string, unknown>) => {
+      if (failOnce) {
+        failOnce = false;
+        throw new Error('QUOTA_BYTES quota exceeded');
+      }
+      for (const [k, v] of Object.entries(items)) {
+        sessionStore.set(k, v);
+      }
+    });
+
+    const job: ExtractedJob = {
+      platform: 'linkedin',
+      url: 'https://www.linkedin.com/jobs/view/100',
+      title: 'SRE',
+      company: 'Acme',
+      description: 'Keep production reliable.',
+      extractedAt: Date.now(),
+    };
+    const res = await handleBackgroundMessage({ type: 'SCORE_JOB', job, skipAts: true });
+    expect(res.ok).toBe(true);
+    expect(chromeMock.storage.session.clear).toHaveBeenCalledTimes(1);
+    expect(chromeMock.storage.session.set).toHaveBeenCalled();
+  });
+
+  it('caches Ashby board index per board token, resolves missing UUIDs with 0 extra fetches, and invalidates on CACHE_CLEAR', async () => {
+    setupChromeMock();
+    const uuid1 = 'aaaaaaaa-1111-4222-8333-444444444444';
+    const uuid2 = 'bbbbbbbb-1111-4222-8333-444444444444';
+    const uuidMissing = 'cccccccc-1111-4222-8333-444444444444';
+
+    const fetchMock = vi.fn(async () =>
+      new Response(
+        JSON.stringify({
+          jobs: [
+            { id: uuid1, publishedAt: '2026-06-01T00:00:00Z' },
+            { id: uuid2, publishedAt: '2026-06-02T00:00:00Z' },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    const makeAshbyJob = (id: string, title: string): ExtractedJob => ({
+      platform: 'ashby',
+      url: `https://jobs.ashbyhq.com/linear/${id}`,
+      title,
+      company: 'Linear',
+      description: `Role description for ${title}.`,
+      atsBoardToken: 'linear',
+      atsJobId: id,
+      extractedAt: Date.now(),
+    });
+
+    const r1 = await handleBackgroundMessage({ type: 'SCORE_JOB', job: makeAshbyJob(uuid1, 'Eng 1') });
+    expect(r1.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    const r2 = await handleBackgroundMessage({ type: 'SCORE_JOB', job: makeAshbyJob(uuid2, 'Eng 2') });
+    expect(r2.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Missing UUID resolved from cached board with 0 additional fetches
+    const rMissing = await handleBackgroundMessage({
+      type: 'SCORE_JOB',
+      job: makeAshbyJob(uuidMissing, 'Ghost Role'),
+    });
+    expect(rMissing.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // CACHE_CLEAR invalidates Ashby board cache
+    await handleBackgroundMessage({ type: 'CACHE_CLEAR' });
+    await handleBackgroundMessage({ type: 'SCORE_JOB', job: makeAshbyJob(uuid1, 'Eng 1'), skipCache: true });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('CLEAR_TAB_SCORE removes tab:${tabId} from session storage', async () => {
+    const { sessionStore } = setupChromeMock();
+    const sender = { tab: { id: 55 } } as chrome.runtime.MessageSender;
+    const job: ExtractedJob = {
+      platform: 'linkedin',
+      url: 'https://www.linkedin.com/jobs/view/55',
+      title: 'Product Engineer',
+      company: 'Acme',
+      description: 'Ship great features.',
+      extractedAt: Date.now(),
+    };
+
+    await handleBackgroundMessage({ type: 'SCORE_JOB', job, skipAts: true }, sender);
+    expect(sessionStore.has('tab:55')).toBe(true);
+
+    const clearRes = await handleBackgroundMessage({ type: 'CLEAR_TAB_SCORE' }, sender);
+    expect(clearRes.ok).toBe(true);
+    expect(sessionStore.has('tab:55')).toBe(false);
+  });
+
+  it('runs uncached ATS fetch concurrently with offscreen status warmup', async () => {
+    const { sendMessage } = setupChromeMock();
+    let resolveStatus!: () => void;
+    let resolveFetch!: () => void;
+    let statusStarted = false;
+    let fetchStarted = false;
+    let bothStartedSimultaneously = false;
+
+    const statusDeferred = new Promise<void>((r) => {
+      resolveStatus = r;
+    });
+    const fetchDeferred = new Promise<void>((r) => {
+      resolveFetch = r;
+    });
+
+    sendMessage.mockImplementation(async (msg: { type: string; contentHash?: string; job?: ExtractedJob }) => {
+      if (msg.type === 'OFFSCREEN_STATUS_REQUEST') {
+        statusStarted = true;
+        if (fetchStarted) {
+          bothStartedSimultaneously = true;
+          resolveFetch();
+          resolveStatus();
+        }
+        await statusDeferred;
+        return { ok: true, data: { initialized: true } };
+      }
+      if (msg.type === 'OFFSCREEN_SCORE_REQUEST') {
+        return { ok: true, data: makeFakeScore(msg.contentHash ?? 'h', msg.job?.title) };
+      }
+      return { ok: true, data: null };
+    });
+
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => {
+        fetchStarted = true;
+        if (statusStarted) {
+          bothStartedSimultaneously = true;
+          resolveStatus();
+          resolveFetch();
+        }
+        await fetchDeferred;
+        return new Response(JSON.stringify({ first_published: '2026-06-01T00:00:00Z' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }),
+    );
+
+    const job: ExtractedJob = {
+      platform: 'greenhouse',
+      url: 'https://boards.greenhouse.io/acme/jobs/777777',
+      title: 'Concurrency Engineer',
+      company: 'Acme',
+      description: 'Test parallel warmup and ATS fetch.',
+      atsBoardToken: 'acme',
+      atsJobId: '777777',
+      extractedAt: Date.now(),
+    };
+
+    const res = await handleBackgroundMessage({ type: 'SCORE_JOB', job });
+    expect(res.ok).toBe(true);
+    expect(statusStarted).toBe(true);
+    expect(fetchStarted).toBe(true);
+    expect(bothStartedSimultaneously).toBe(true);
   });
 });

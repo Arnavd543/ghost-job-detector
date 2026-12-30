@@ -791,7 +791,8 @@ async def poll_boards(
     for board in boards:
         key = f"{board['ats']}:{board['token']}"
         prev = board_records.get(key)
-        snapshot_file = snap_dir / board["ats"] / f"{board['token']}.json"
+        safe_token = quote(str(board["token"]).strip(), safe="")
+        snapshot_file = snap_dir / board["ats"] / f"{safe_token}.json"
         if (
             not force
             and isinstance(prev, Mapping)
@@ -817,7 +818,8 @@ async def poll_boards(
         token = str(board["token"])
         company = str(board.get("company") or token)
         key = f"{ats}:{token}"
-        rel_path = f"{ats}/{token}.json"
+        safe_token = quote(token.strip(), safe="")
+        rel_path = f"{ats}/{safe_token}.json"
         target_path = snap_dir / rel_path
         try:
             payload, http_status, fetched_at = await fetch_board_with_retry(

@@ -37,7 +37,7 @@ from export.to_onnx import (
     copy_reports_to_space,
     run_node_ort_runner,
 )
-from space.scorer import extract_features, score_with_meta_model
+from space.scorer import NEUTRAL_DAYS_OPEN_LOG, extract_features, score_with_meta_model
 from training.calibration import sigmoid_np
 from training.dataset import load_unified_splits, pretokenize_head_tail
 
@@ -350,12 +350,17 @@ def run_benchmark(
     )
 
     print("[bench] Extracting extension-aligned metadata features via space.scorer...")
+    neutral_days_open_log = float(
+        meta_spec.get("feature_stats", {})
+        .get("days_open_log", {})
+        .get("mean", NEUTRAL_DAYS_OPEN_LOG)
+    )
     features_emscad = [
-        extract_features(_row_to_job_dict(row))
+        extract_features(_row_to_job_dict(row), default_days_open_log=neutral_days_open_log)
         for row in test_df.loc[emscad_mask].itertuples(index=False)
     ]
     features_ats = [
-        extract_features(_row_to_job_dict(row))
+        extract_features(_row_to_job_dict(row), default_days_open_log=neutral_days_open_log)
         for row in test_df.loc[ats_mask].itertuples(index=False)
     ]
 
@@ -563,11 +568,18 @@ def run_benchmark(
     if not node_lat_int8.get("ok"):
         raise RuntimeError(f"Node WASM latency benchmark failed: {node_lat_int8}")
 
-    # QuantType comparison table
+    # QuantType comparison table (preserve existing comparison when skipped)
     quant_comparison: dict[str, Any] = {}
     if not skip_quant_comparison:
         print("[bench] Comparing QUInt8 vs QInt8 (per-tensor & per-channel)...")
         quant_comparison = compare_quant_types(wrapped, tokenizer, fp32_onnx, int8_onnx.parent)
+    elif out_path.is_file():
+        try:
+            existing = json.loads(out_path.read_text(encoding="utf-8"))
+            if isinstance(existing.get("quant_type_comparison"), dict):
+                quant_comparison = existing["quant_type_comparison"]
+        except Exception:
+            quant_comparison = {}
 
     # Model sizes
     pt_bytes = int((ckpt_dir / "model.safetensors").stat().st_size)

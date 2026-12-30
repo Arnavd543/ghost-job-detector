@@ -4,6 +4,7 @@ import {
   computeBoilerplateRatio,
   computeUrgentLanguageScore,
   createManualJob,
+  detectCompensation,
   detectFreeEmailDomain,
   detectPlatform,
   extractFeatures,
@@ -138,6 +139,13 @@ describe('platform extractors', () => {
       atsBoardToken: 'acme',
       atsJobId: '999',
     });
+
+    expect(
+      parseGreenhouseIds('https://boards.greenhouse.io/embed/job_app?for=acme&token=123456'),
+    ).toEqual({
+      atsBoardToken: 'acme',
+      atsJobId: '123456',
+    });
   });
 
   it('falls back to JSON-LD JobPosting on Greenhouse when DOM selectors are absent', () => {
@@ -189,22 +197,22 @@ describe('platform extractors', () => {
         <div class="section">Requirements: Go, PostgreSQL, Kubernetes.</div>
       </div>
     `;
-    const url = 'https://jobs.lever.co/acme/abcd-1234-efgh';
+    const url = 'https://jobs.lever.co/acme/11111111-2222-4333-8444-555555555555';
     const job = extractJobFromDocument(makeDoc(html), url);
     expect(job).not.toBeNull();
     expect(job?.platform).toBe('lever');
     expect(job?.title).toBe('Backend Engineer');
     expect(job?.company).toBe('Acme Labs');
     expect(job?.atsBoardToken).toBe('acme');
-    expect(job?.atsJobId).toBe('abcd-1234-efgh');
+    expect(job?.atsJobId).toBe('11111111-2222-4333-8444-555555555555');
     expect(job?.hasCompanyLogo).toBe(true);
     expect(job?.hasCompensation).toBe(true);
     expect(job?.remoteFlag).toBe(true);
     expect(job?.description).toContain('Go, PostgreSQL, Kubernetes');
 
-    expect(parseLeverIds('https://jobs.lever.co/acme/abcd-1234-efgh/apply')).toEqual({
+    expect(parseLeverIds('https://jobs.lever.co/acme/11111111-2222-4333-8444-555555555555/apply')).toEqual({
       atsBoardToken: 'acme',
-      atsJobId: 'abcd-1234-efgh',
+      atsJobId: '11111111-2222-4333-8444-555555555555',
     });
   });
 
@@ -218,7 +226,7 @@ describe('platform extractors', () => {
         <div data-testid="job-description">Own end-to-end design systems for our developer tools.</div>
       </main>
     `;
-    const url = 'https://jobs.ashbyhq.com/acme/job-uuid-123';
+    const url = 'https://jobs.ashbyhq.com/acme/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee';
     const job = extractJobFromDocument(makeDoc(html), url);
     expect(job).not.toBeNull();
     expect(job?.platform).toBe('ashby');
@@ -229,7 +237,7 @@ describe('platform extractors', () => {
     expect(job?.compensationText).toContain('$140,000 - $175,000');
     expect(job?.hasCompanyLogo).toBe(true);
     expect(job?.atsBoardToken).toBe('acme');
-    expect(job?.atsJobId).toBe('job-uuid-123');
+    expect(job?.atsJobId).toBe('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee');
 
     const jsonLdHtml = `
       <script type="application/ld+json">
@@ -243,13 +251,15 @@ describe('platform extractors', () => {
     `;
     const fallbackJob = extractJobFromDocument(
       makeDoc(jsonLdHtml),
-      'https://jobs.ashbyhq.com/acmesec/uuid-999/application',
+      'https://jobs.ashbyhq.com/acmesec/bbbbbbbb-cccc-4ddd-8eee-ffffffffffff/application',
     );
     expect(fallbackJob?.title).toBe('Security Engineer');
     expect(fallbackJob?.company).toBe('Acme Sec');
-    expect(parseAshbyIds('https://jobs.ashbyhq.com/acmesec/uuid-999/application')).toEqual({
+    expect(
+      parseAshbyIds('https://jobs.ashbyhq.com/acmesec/bbbbbbbb-cccc-4ddd-8eee-ffffffffffff/application'),
+    ).toEqual({
       atsBoardToken: 'acmesec',
-      atsJobId: 'uuid-999',
+      atsJobId: 'bbbbbbbb-cccc-4ddd-8eee-ffffffffffff',
     });
   });
 
@@ -296,6 +306,50 @@ describe('HTML cleanup and parseRelativeDaysOpen', () => {
     expect(parseRelativeDaysOpen(null, now)).toBeUndefined();
     expect(parseRelativeDaysOpen('garbage text 12345', now)).toBeUndefined();
   });
+
+  it('rejects false-positive age phrases in parseRelativeDaysOpen and parses valid posting ages', () => {
+    const now = Date.parse('2026-10-15T12:00:00Z');
+    // Must return undefined
+    expect(parseRelativeDaysOpen('5+ years experience', now)).toBeUndefined();
+    expect(parseRelativeDaysOpen('first 90 days', now)).toBeUndefined();
+    expect(parseRelativeDaysOpen('2 weeks notice', now)).toBeUndefined();
+    expect(parseRelativeDaysOpen('6 months contract', now)).toBeUndefined();
+    expect(parseRelativeDaysOpen('Join us today!', now)).toBeUndefined();
+    expect(parseRelativeDaysOpen('Apply today', now)).toBeUndefined();
+    expect(parseRelativeDaysOpen('founded yesterday', now)).toBeUndefined();
+
+    // Must parse
+    expect(parseRelativeDaysOpen('Posted 3 days ago', now)).toBe(3);
+    expect(parseRelativeDaysOpen('Reposted 2 weeks ago', now)).toBe(14);
+    expect(parseRelativeDaysOpen('listed today', now)).toBe(0);
+    expect(parseRelativeDaysOpen('updated yesterday', now)).toBe(1);
+    expect(parseRelativeDaysOpen('30+ days ago', now)).toBe(30);
+    expect(parseRelativeDaysOpen('2026-10-01', now)).toBeCloseTo(14.5, 0);
+  });
+
+  it('detectCompensation matches real pay ranges, rejects funding mentions, and rejects typo range separators', () => {
+    expect(detectCompensation('Pay: $1,200/week').hasCompensation).toBe(true);
+    expect(detectCompensation('Salary: $120,000 - $160,000/yr').hasCompensation).toBe(true);
+    expect(detectCompensation('Comp: $140k to $180k').hasCompensation).toBe(true);
+    expect(detectCompensation('Rate: $65/hr').hasCompensation).toBe(true);
+
+    expect(detectCompensation('Backed by $150M Series B funding')).toEqual({ hasCompensation: false });
+    expect(detectCompensation('Company achieved $50B valuation')).toEqual({ hasCompensation: false });
+    expect(detectCompensation('We just closed $10 million funding')).toEqual({ hasCompensation: false });
+    expect(detectCompensation('Growing past $12M ARR')).toEqual({ hasCompensation: false });
+    expect(detectCompensation('Raised $150M')).toEqual({ hasCompensation: false });
+
+    const typoOt = detectCompensation('$100,000 ot $120,000');
+    expect(typoOt.compensationText).not.toContain('120,000');
+    const typoT = detectCompensation('$100,000 t $120,000');
+    expect(typoT.compensationText).not.toContain('120,000');
+  });
+
+  it('htmlToCleanText does not inject synthetic "- " prefixes for list items', () => {
+    const cleaned = htmlToCleanText('<ul><li>Item 1</li><li>Item 2</li></ul>');
+    expect(cleaned).not.toContain('- ');
+    expect(cleaned).toBe('Item 1\n\nItem 2');
+  });
 });
 
 describe('extractFeatures', () => {
@@ -314,6 +368,21 @@ describe('extractFeatures', () => {
 
     const unknownDays = extractFeatures({ ...baseJob, daysOpen: undefined });
     expect(unknownDays.days_open_log).toBe(NEUTRAL_DAYS_OPEN_LOG);
+
+    // Live ATS postedAt populates days_open_log when job.daysOpen is undefined
+    const postedIso = new Date(Date.now() - 20 * 86_400_000).toISOString();
+    const fromAts = extractFeatures(
+      { ...baseJob, daysOpen: undefined },
+      { status: 'active', postedAt: postedIso, checkedAt: Date.now() },
+    );
+    expect(fromAts.days_open_log).toBeCloseTo(Math.log1p(20), 1);
+
+    // Does NOT overwrite explicit job.daysOpen when defined
+    const explicitWins = extractFeatures(
+      { ...baseJob, daysOpen: 5 },
+      { status: 'active', postedAt: postedIso, checkedAt: Date.now() },
+    );
+    expect(explicitWins.days_open_log).toBeCloseTo(Math.log1p(5), 6);
   });
 
   it('computes compensation, logo, remote, description length, and repost signals', () => {
@@ -428,9 +497,12 @@ describe('head+tail truncation and manual job builder', () => {
     expect(job.title).toBe('QA Engineer');
     expect(job.company).toBe('Acme Inc');
     expect(job.reposted).toBe(true);
-    expect(job.daysOpen).toBe(14);
+    expect(job.daysOpen).toBeUndefined();
     expect(job.hasCompensation).toBe(true);
     expect(job.remoteFlag).toBe(true);
     expect(job.hasCompanyLogo).toBe(false);
+
+    const jobWithPosted = createManualJob('Posted 5 days ago. Requires 5+ years experience.');
+    expect(jobWithPosted.daysOpen).toBeUndefined();
   });
 });

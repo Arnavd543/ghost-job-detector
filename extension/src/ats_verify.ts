@@ -10,21 +10,25 @@ export interface AtsTarget {
   endpointUrl: string;
 }
 
+export interface AshbyBoardJobMeta {
+  postedAt?: string;
+  hasCompensation?: boolean;
+}
+
+export type AshbyBoardIndex = Record<string, AshbyBoardJobMeta>;
+
 export interface VerifyAtsOptions {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
   nowMs?: number;
-  cacheTtlMs?: number;
-  bypassCache?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 4000;
-const DEFAULT_CACHE_TTL_MS = 15 * 60 * 1000;
+const GREENHOUSE_JOB_ID_RE = /^\d+$/;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-const memoryCache = new Map<string, { result: AtsVerification; expiresAt: number }>();
-
-export function clearAtsCache(): void {
-  memoryCache.clear();
+function isValidJobId(platform: AtsTarget['platform'], jobId: string): boolean {
+  return platform === 'greenhouse' ? GREENHOUSE_JOB_ID_RE.test(jobId) : UUID_RE.test(jobId);
 }
 
 export function parseAtsTarget(url: string, job?: Partial<ExtractedJob>): AtsTarget | null {
@@ -36,7 +40,7 @@ export function parseAtsTarget(url: string, job?: Partial<ExtractedJob>): AtsTar
       const ids = parseGreenhouseIds(url);
       const boardToken = job?.atsBoardToken ?? ids.atsBoardToken;
       const jobId = job?.atsJobId ?? ids.atsJobId;
-      if (!boardToken || !jobId) return null;
+      if (!boardToken || !jobId || !isValidJobId('greenhouse', jobId)) return null;
       return {
         platform: 'greenhouse',
         boardToken,
@@ -49,7 +53,7 @@ export function parseAtsTarget(url: string, job?: Partial<ExtractedJob>): AtsTar
       const ids = parseLeverIds(url);
       const boardToken = job?.atsBoardToken ?? ids.atsBoardToken;
       const jobId = job?.atsJobId ?? ids.atsJobId;
-      if (!boardToken || !jobId) return null;
+      if (!boardToken || !jobId || !isValidJobId('lever', jobId)) return null;
       return {
         platform: 'lever',
         boardToken,
@@ -62,7 +66,7 @@ export function parseAtsTarget(url: string, job?: Partial<ExtractedJob>): AtsTar
       const ids = parseAshbyIds(url);
       const boardToken = job?.atsBoardToken ?? ids.atsBoardToken;
       const jobId = job?.atsJobId ?? ids.atsJobId;
-      if (!boardToken || !jobId) return null;
+      if (!boardToken || !jobId || !isValidJobId('ashby', jobId)) return null;
       return {
         platform: 'ashby',
         boardToken,
@@ -113,30 +117,163 @@ function parseLeverPayload(payload: unknown): {
   return { postedAt, hasCompensation };
 }
 
-function parseAshbyBoardPayload(
-  payload: unknown,
-  jobId: string,
-): { found: boolean; postedAt?: string; hasCompensation?: boolean } {
+function indexAshbyBoardPayload(payload: unknown): AshbyBoardIndex {
+  const index: AshbyBoardIndex = {};
   const rec = asRecord(payload);
   const jobs = Array.isArray(rec?.jobs) ? rec.jobs : null;
-  if (!jobs) return { found: false };
+  if (!jobs) return index;
 
   for (const item of jobs) {
     const j = asRecord(item);
     if (!j) continue;
     const id = typeof j.id === 'string' ? j.id : '';
+    const postedAt = typeof j.publishedAt === 'string' ? j.publishedAt : undefined;
+    const comp = asRecord(j.compensation);
+    const hasCompensation = Boolean(
+      comp?.compensationTierSummary ||
+        (Array.isArray(comp?.summaryComponents) && comp.summaryComponents.length > 0),
+    );
+    const meta: AshbyBoardJobMeta = { postedAt, hasCompensation };
+
+    if (id) {
+      index[id] = meta;
+    }
     const jobUrl = typeof j.jobUrl === 'string' ? j.jobUrl : '';
-    if (id === jobId || jobUrl.endsWith(`/${jobId}`)) {
-      const postedAt = typeof j.publishedAt === 'string' ? j.publishedAt : undefined;
-      const comp = asRecord(j.compensation);
-      const hasCompensation = Boolean(
-        comp?.compensationTierSummary ||
-          (Array.isArray(comp?.summaryComponents) && comp.summaryComponents.length > 0),
-      );
-      return { found: true, postedAt, hasCompensation };
+    if (jobUrl) {
+      const lastSeg = jobUrl.split('/').filter(Boolean).pop();
+      if (lastSeg && lastSeg !== id && UUID_RE.test(lastSeg)) {
+        index[lastSeg] = meta;
+      }
     }
   }
-  return { found: false };
+  return index;
+}
+
+export function buildAshbyVerification(
+  target: AtsTarget,
+  boardJobs: AshbyBoardIndex,
+  checkedAt: number,
+): AtsVerification {
+  const meta = boardJobs[target.jobId];
+  if (meta) {
+    return {
+      status: 'active',
+      platform: 'ashby',
+      url: target.endpointUrl,
+      postedAt: meta.postedAt,
+      hasCompensation: meta.hasCompensation,
+      checkedAt,
+      message: 'Verified active on Ashby public job board API.',
+    };
+  }
+  return {
+    status: 'missing',
+    platform: 'ashby',
+    url: target.endpointUrl,
+    checkedAt,
+    message: 'Posting ID not found on Ashby public job board API.',
+  };
+}
+
+export type AshbyBoardFetchResult =
+  | { ok: true; jobs: AshbyBoardIndex; checkedAt: number }
+  | { ok: false; verification: AtsVerification };
+
+async function fetchAtsJson(
+  target: AtsTarget,
+  options: VerifyAtsOptions,
+): Promise<{ ok: true; payload: unknown; checkedAt: number } | { ok: false; verification: AtsVerification }> {
+  const nowMs = options.nowMs ?? Date.now();
+  const fetchFn = options.fetchFn ?? globalThis.fetch;
+  if (typeof fetchFn !== 'function') {
+    return {
+      ok: false,
+      verification: {
+        status: 'error',
+        platform: target.platform,
+        url: target.endpointUrl,
+        checkedAt: nowMs,
+        message: 'fetch API unavailable in this environment.',
+      },
+    };
+  }
+
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const response = await fetchFn(target.endpointUrl, {
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      signal: controller.signal,
+    });
+
+    if (response.status === 404 || response.status === 410) {
+      return {
+        ok: false,
+        verification: {
+          status: 'missing',
+          platform: target.platform,
+          url: target.endpointUrl,
+          checkedAt: nowMs,
+          message: `ATS returned HTTP ${response.status} (posting no longer listed).`,
+        },
+      };
+    }
+    if (response.status === 429) {
+      return {
+        ok: false,
+        verification: {
+          status: 'error',
+          platform: target.platform,
+          url: target.endpointUrl,
+          checkedAt: nowMs,
+          message: 'ATS rate limit reached (HTTP 429).',
+        },
+      };
+    }
+    if (!response.ok) {
+      return {
+        ok: false,
+        verification: {
+          status: response.status >= 500 ? 'error' : 'unknown',
+          platform: target.platform,
+          url: target.endpointUrl,
+          checkedAt: nowMs,
+          message: `ATS returned HTTP ${response.status}.`,
+        },
+      };
+    }
+
+    const payload: unknown = await response.json();
+    return { ok: true, payload, checkedAt: nowMs };
+  } catch (err) {
+    const isAbort = err instanceof Error && err.name === 'AbortError';
+    return {
+      ok: false,
+      verification: {
+        status: 'error',
+        platform: target.platform,
+        url: target.endpointUrl,
+        checkedAt: nowMs,
+        message: isAbort
+          ? `ATS check timed out after ${timeoutMs} ms.`
+          : 'ATS network check failed.',
+      },
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchAshbyBoardIndex(
+  target: AtsTarget,
+  options: VerifyAtsOptions = {},
+): Promise<AshbyBoardFetchResult> {
+  const res = await fetchAtsJson(target, options);
+  if (!res.ok) return res;
+  return { ok: true, jobs: indexAshbyBoardPayload(res.payload), checkedAt: res.checkedAt };
 }
 
 export async function verifyAtsLiveness(
@@ -157,125 +294,36 @@ export async function verifyAtsLiveness(
     };
   }
 
-  const cacheKey = `${target.platform}:${target.boardToken}:${target.jobId}`;
-  if (!options.bypassCache) {
-    const cached = memoryCache.get(cacheKey);
-    if (cached && cached.expiresAt > nowMs) {
-      return cached.result;
-    }
+  if (target.platform === 'ashby') {
+    const boardRes = await fetchAshbyBoardIndex(target, options);
+    if (!boardRes.ok) return boardRes.verification;
+    return buildAshbyVerification(target, boardRes.jobs, boardRes.checkedAt);
   }
 
-  const fetchFn = options.fetchFn ?? globalThis.fetch;
-  if (typeof fetchFn !== 'function') {
+  const res = await fetchAtsJson(target, options);
+  if (!res.ok) return res.verification;
+
+  if (target.platform === 'greenhouse') {
+    const meta = parseGreenhousePayload(res.payload);
     return {
-      status: 'error',
-      platform: target.platform,
+      status: 'active',
+      platform: 'greenhouse',
       url: target.endpointUrl,
-      checkedAt: nowMs,
-      message: 'fetch API unavailable in this environment.',
+      postedAt: meta.postedAt,
+      hasCompensation: meta.hasCompensation,
+      checkedAt: res.checkedAt,
+      message: 'Verified active on Greenhouse public board API.',
     };
   }
 
-  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-
-  let result: AtsVerification;
-  try {
-    const response = await fetchFn(target.endpointUrl, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal,
-    });
-
-    if (response.status === 404 || response.status === 410) {
-      result = {
-        status: 'missing',
-        platform: target.platform,
-        url: target.endpointUrl,
-        checkedAt: nowMs,
-        message: `ATS returned HTTP ${response.status} (posting no longer listed).`,
-      };
-    } else if (response.status === 429) {
-      result = {
-        status: 'error',
-        platform: target.platform,
-        url: target.endpointUrl,
-        checkedAt: nowMs,
-        message: 'ATS rate limit reached (HTTP 429).',
-      };
-    } else if (!response.ok) {
-      result = {
-        status: response.status >= 500 ? 'error' : 'unknown',
-        platform: target.platform,
-        url: target.endpointUrl,
-        checkedAt: nowMs,
-        message: `ATS returned HTTP ${response.status}.`,
-      };
-    } else {
-      const payload: unknown = await response.json();
-      if (target.platform === 'greenhouse') {
-        const meta = parseGreenhousePayload(payload);
-        result = {
-          status: 'active',
-          platform: 'greenhouse',
-          url: target.endpointUrl,
-          postedAt: meta.postedAt,
-          hasCompensation: meta.hasCompensation,
-          checkedAt: nowMs,
-          message: 'Verified active on Greenhouse public board API.',
-        };
-      } else if (target.platform === 'lever') {
-        const meta = parseLeverPayload(payload);
-        result = {
-          status: 'active',
-          platform: 'lever',
-          url: target.endpointUrl,
-          postedAt: meta.postedAt,
-          hasCompensation: meta.hasCompensation,
-          checkedAt: nowMs,
-          message: 'Verified active on Lever public postings API.',
-        };
-      } else {
-        const ashby = parseAshbyBoardPayload(payload, target.jobId);
-        result = ashby.found
-          ? {
-              status: 'active',
-              platform: 'ashby',
-              url: target.endpointUrl,
-              postedAt: ashby.postedAt,
-              hasCompensation: ashby.hasCompensation,
-              checkedAt: nowMs,
-              message: 'Verified active on Ashby public job board API.',
-            }
-          : {
-              status: 'missing',
-              platform: 'ashby',
-              url: target.endpointUrl,
-              checkedAt: nowMs,
-              message: 'Posting ID not found on Ashby public job board API.',
-            };
-      }
-    }
-  } catch (err) {
-    const isAbort = err instanceof Error && err.name === 'AbortError';
-    result = {
-      status: 'error',
-      platform: target.platform,
-      url: target.endpointUrl,
-      checkedAt: nowMs,
-      message: isAbort
-        ? `ATS check timed out after ${timeoutMs} ms.`
-        : 'ATS network check failed.',
-    };
-  } finally {
-    clearTimeout(timer);
-  }
-
-  const ttl = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
-  if (result.status === 'active' || result.status === 'missing') {
-    memoryCache.set(cacheKey, { result, expiresAt: nowMs + ttl });
-  }
-
-  return result;
+  const meta = parseLeverPayload(res.payload);
+  return {
+    status: 'active',
+    platform: 'lever',
+    url: target.endpointUrl,
+    postedAt: meta.postedAt,
+    hasCompensation: meta.hasCompensation,
+    checkedAt: res.checkedAt,
+    message: 'Verified active on Lever public postings API.',
+  };
 }

@@ -5,7 +5,7 @@ export function htmlToCleanText(input: string | null | undefined): string {
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
     .replace(/<\s*(br|\/p|\/div|\/li|\/h[1-6]|\/tr)\b[^>]*>/gi, '\n')
-    .replace(/<\s*li\b[^>]*>/gi, '\n- ')
+    .replace(/<\s*li\b[^>]*>/gi, '\n')
     .replace(/<[^>]+>/g, ' ');
 
   text = text
@@ -42,9 +42,6 @@ export function normalizeWhitespace(input: string): string {
 
 export function getElementCleanText(el: Element | null | undefined): string {
   if (!el) return '';
-  if (el instanceof HTMLElement && el.innerText && el.innerText.trim().length > 0) {
-    return normalizeWhitespace(el.innerText);
-  }
   const clone = el.cloneNode(true) as Element;
   const removable = clone.querySelectorAll('script, style, noscript, svg');
   for (const node of removable) {
@@ -74,24 +71,33 @@ export function parseRelativeDaysOpen(
   const lower = text.toLowerCase();
 
   // Direct relative indicators first
-  if (/\b(just now|today|posted today|reposted today|few seconds ago|minutes? ago|an hour ago|hours? ago)\b/.test(lower)) {
+  if (
+    /^today$/.test(lower) ||
+    /\b(?:just now|posted today|reposted today|listed today|updated today|few seconds ago|minutes? ago|an hour ago|hours? ago)\b/.test(
+      lower,
+    )
+  ) {
     const hrMatch = lower.match(/\b(\d+)\s*hours?\s*ago\b/);
     if (hrMatch?.[1]) {
       return Math.max(0, Number.parseInt(hrMatch[1], 10) / 24);
     }
     return 0;
   }
-  if (/\byesterday\b/.test(lower)) {
+  if (/^yesterday$/.test(lower) || /\b(?:posted|reposted|active|listed|updated)\s+yesterday\b/.test(lower)) {
     return 1;
   }
 
-  const relMatch = lower.match(
-    /(?:posted|reposted|active|listed|updated)?\s*(?:over\s+)?(\d+)\s*(\+)?\s*(day|days|week|weeks|month|months|year|years)\s*(?:ago)?/,
-  );
-  if (relMatch?.[1] && relMatch[3]) {
+  const relMatch =
+    lower.match(
+      /\b(?:posted|reposted|active|listed|updated)\b[^0-9]{0,20}(?:over\s+)?(\d+)\s*\+?\s*(days?|weeks?|months?|years?)\b/,
+    ) ??
+    lower.match(
+      /(?:over\s+)?(\d+)\s*\+?\s*(days?|weeks?|months?|years?)\s+ago\b/,
+    );
+  if (relMatch?.[1] && relMatch[2]) {
     const count = Number.parseInt(relMatch[1], 10);
     if (!Number.isFinite(count) || count < 0) return undefined;
-    const unit = relMatch[3];
+    const unit = relMatch[2];
     if (unit.startsWith('day')) return count;
     if (unit.startsWith('week')) return count * 7;
     if (unit.startsWith('month')) return count * 30;
@@ -112,8 +118,15 @@ export function parseRelativeDaysOpen(
   return undefined;
 }
 
-const COMPENSATION_REGEX =
-  /(\$\s?\d{2,3}(?:,\d{3})?(?:\.\d{2})?\s*(?:[-–—to]+\s*\$?\s?\d{2,3}(?:,\d{3})?(?:\.\d{2})?)?\s*(?:\/?\s*(?:yr|year|annually|annual|hr|hour|hourly|mo|month|k)\b)?|\b\d{2,3}\s?k\s*(?:[-–—to]+\s*\$?\d{2,3}\s?k)\b|(?:€|£)\s?\d{2,3}(?:,\d{3})?(?:\s*[-–—to]+\s*(?:€|£)?\s?\d{2,3}(?:,\d{3})?)?)/i;
+const NOT_FUNDING_LOOKAHEAD =
+  '(?!\\s*(?:[mb]\\b|(?:million|billion|series|funding|raised|valuation|arr|revenue)\\b))';
+
+const MONEY_NUM = '(?:\\d{1,3}(?:,\\d{3})+|\\d{2,3})(?:\\.\\d{2})?(?!\\d)';
+
+const COMPENSATION_REGEX = new RegExp(
+  `(\\$\\s?${MONEY_NUM}${NOT_FUNDING_LOOKAHEAD}(?:\\s*(?:[-–—]|\\bto\\b)\\s*\\$?\\s?${MONEY_NUM}${NOT_FUNDING_LOOKAHEAD})?\\s*(?:\\/?\\s*(?:yr|year|annually|annual|hr|hour|hourly|mo|month|wk|week|weekly|k)\\b)?|\\b\\d{2,3}\\s?k\\s*(?:[-–—]|\\bto\\b)\\s*\\$?\\d{2,3}\\s?k\\b|(?:€|£)\\s?${MONEY_NUM}${NOT_FUNDING_LOOKAHEAD}(?:\\s*(?:[-–—]|\\bto\\b)\\s*(?:€|£)?\\s?${MONEY_NUM}${NOT_FUNDING_LOOKAHEAD})?)`,
+  'i',
+);
 
 const SALARY_KEYWORDS_REGEX =
   /\b(?:base salary|compensation range|pay range|salary range|hourly rate|annual salary)\s*[:\-]?\s*([^\n]{3,80})/i;
@@ -134,9 +147,12 @@ export function detectCompensation(text: string): {
 
   const directMatch = text.match(COMPENSATION_REGEX);
   if (directMatch?.[0]) {
-    // Filter out tiny meaningless numbers unless tied to hourly/annual cue
+    // Filter out tiny meaningless numbers unless tied to hourly/weekly/monthly/annual cue
     const matched = directMatch[0].trim();
-    if (/\d{3}/.test(matched) || /\b(?:k|hr|hour|yr|year|annual|mo|month)\b/i.test(matched)) {
+    if (
+      /\d{3}/.test(matched) ||
+      /\b(?:k|hr|hour|hourly|yr|year|annual|annually|mo|month|wk|week|weekly)\b/i.test(matched)
+    ) {
       return { hasCompensation: true, compensationText: matched };
     }
   }

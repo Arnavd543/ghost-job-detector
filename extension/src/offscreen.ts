@@ -7,6 +7,8 @@ chrome.runtime.onMessage.addListener(
     _sender: chrome.runtime.MessageSender,
     sendResponse: (response: ExtensionResponse<ScoreResult | RuntimeStatus>) => void,
   ): boolean => {
+    if (!message?.type) return false;
+
     if (message.type === 'OFFSCREEN_SCORE_REQUEST') {
       scoreJobInOffscreen(message.job, message.contentHash, message.atsVerification)
         .then((result) => sendResponse({ ok: true, data: result }))

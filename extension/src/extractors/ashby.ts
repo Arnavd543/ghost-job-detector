@@ -8,6 +8,8 @@ import {
   queryFirstText,
 } from './utils';
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export function parseAshbyIds(url: string): {
   atsBoardToken?: string;
   atsJobId?: string;
@@ -17,9 +19,10 @@ export function parseAshbyIds(url: string): {
     const segments = parsed.pathname.split('/').filter(Boolean);
     // jobs.ashbyhq.com/{org}/{jobId} (may have trailing /application)
     if (segments.length >= 2) {
+      const candidateId = segments[1]!;
       return {
         atsBoardToken: segments[0],
-        atsJobId: segments[1],
+        atsJobId: UUID_RE.test(candidateId) ? candidateId : undefined,
       };
     }
     return {
@@ -31,8 +34,12 @@ export function parseAshbyIds(url: string): {
 }
 
 export function extractAshbyJob(doc: Document, url: string): ExtractedJob | null {
-  const jsonLd = parseJsonLdJobPosting(doc);
   const { atsBoardToken, atsJobId } = parseAshbyIds(url);
+  if (!atsJobId) {
+    return null;
+  }
+
+  const jsonLd = parseJsonLdJobPosting(doc);
 
   const title =
     queryFirstText(doc, [

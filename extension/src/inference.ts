@@ -1,8 +1,7 @@
-import { PreTrainedTokenizer, env as transformersEnv } from '@huggingface/transformers';
 import * as ort from 'onnxruntime-web';
 import {
-  buildHeadTailText,
   extractFeatures,
+  NEUTRAL_DAYS_OPEN_LOG,
   truncateHeadTailTokenIds,
 } from './extractors/features';
 import { DEFAULT_META_MODEL, scoreWithMetaModel } from './meta_scorer';
@@ -14,17 +13,16 @@ import type {
   RuntimeStatus,
   ScoreResult,
 } from './types';
+import { type TokenizerJson, WordPieceTokenizer } from './wordpiece';
 
-// Strictly disable any remote model/network fetches inside Transformers.js
-transformersEnv.allowRemoteModels = false;
-transformersEnv.useBrowserCache = false;
+const MAX_RAW_INPUT_CHARS = 32_000;
 
 interface EngineState {
   initialized: boolean;
   initPromise: Promise<void> | null;
   metaSpec: MetaModelSpec;
   session: ort.InferenceSession | null;
-  tokenizer: PreTrainedTokenizer | null;
+  tokenizer: WordPieceTokenizer | null;
   backend: ExecutionBackend;
   modelMode: 'onnx' | 'heuristic_fallback';
   webgpuAvailable: boolean;
@@ -45,6 +43,17 @@ const state: EngineState = {
   onnxPresent: false,
   notice: undefined,
 };
+
+let inferChain: Promise<unknown> = Promise.resolve();
+
+function withInferMutex<T>(fn: () => Promise<T>): Promise<T> {
+  const next = inferChain.then(fn, fn);
+  inferChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
 
 function getExtensionUrl(path: string): string {
   return chrome.runtime.getURL(path);
@@ -115,13 +124,12 @@ async function initializeEngineInternal(): Promise<void> {
   state.webgpuAvailable = webgpuAvailable;
 
   // Probe local model artifacts — gracefully stay in heuristic mode when absent
-  const [modelBuffer, tokenizerJson, tokenizerConfig] = await Promise.all([
+  const [modelBuffer, tokenizerJson] = await Promise.all([
     fetchBinaryOptional('models/student_int8.onnx'),
     fetchJsonOptional('models/tokenizer.json'),
-    fetchJsonOptional('models/tokenizer_config.json'),
   ]);
 
-  if (!modelBuffer || !tokenizerJson || !tokenizerConfig) {
+  if (!modelBuffer || !tokenizerJson) {
     state.onnxPresent = Boolean(modelBuffer);
     state.session = null;
     state.tokenizer = null;
@@ -130,13 +138,26 @@ async function initializeEngineInternal(): Promise<void> {
     state.coldLoadMs = Math.round((performance.now() - start) * 100) / 100;
     state.notice = !modelBuffer
       ? 'ONNX model not yet bundled — running heuristic fallback meta-scorer.'
-      : 'Tokenizer files missing — running heuristic fallback meta-scorer.';
+      : 'Tokenizer file missing — running heuristic fallback meta-scorer.';
     state.initialized = true;
     return;
   }
 
   state.onnxPresent = true;
-  const tokenizer = new PreTrainedTokenizer(tokenizerJson, tokenizerConfig);
+  let tokenizer: WordPieceTokenizer;
+  try {
+    tokenizer = new WordPieceTokenizer(tokenizerJson as TokenizerJson);
+  } catch (err) {
+    state.session = null;
+    state.tokenizer = null;
+    state.backend = 'heuristic';
+    state.modelMode = 'heuristic_fallback';
+    state.coldLoadMs = Math.round((performance.now() - start) * 100) / 100;
+    state.notice = `Invalid tokenizer.json (${err instanceof Error ? err.message : 'parse error'}); using heuristic fallback.`;
+    state.initialized = true;
+    return;
+  }
+
   const modelBytes = new Uint8Array(modelBuffer);
 
   let session: ort.InferenceSession | null = null;
@@ -209,64 +230,69 @@ export async function getRuntimeStatus(): Promise<RuntimeStatus> {
   };
 }
 
-function getSpecialTokenId(
-  tokenizer: PreTrainedTokenizer,
-  key: 'cls_token_id' | 'sep_token_id',
-): number | undefined {
-  const rec = tokenizer as unknown as Record<string, unknown>;
-  const val = rec[key];
-  return typeof val === 'number' && Number.isFinite(val) ? val : undefined;
-}
+function runTextEncoder(job: ExtractedJob): Promise<{ scam: number; ghost: number }> {
+  return withInferMutex(async () => {
+    if (!state.session || !state.tokenizer) {
+      return { scam: 0, ghost: 0 };
+    }
 
-async function runTextEncoder(job: ExtractedJob): Promise<{ scam: number; ghost: number }> {
-  if (!state.session || !state.tokenizer) {
-    return { scam: 0, ghost: 0 };
-  }
-
-  const text = buildHeadTailText(job.title, job.description, job.company, 8000);
-  const rawIds = state.tokenizer.encode(text, { add_special_tokens: true });
-  const ids = truncateHeadTailTokenIds(
-    rawIds,
-    state.metaSpec.max_length,
-    state.metaSpec.head_tokens,
-    state.metaSpec.tail_tokens,
-    {
-      clsTokenId: getSpecialTokenId(state.tokenizer, 'cls_token_id'),
-      sepTokenId: getSpecialTokenId(state.tokenizer, 'sep_token_id'),
-    },
-  );
-
-  const seqLen = ids.length;
-  const inputIdsBig = BigInt64Array.from(ids, (id) => BigInt(id));
-  const attentionBig = new BigInt64Array(seqLen).fill(1n);
-
-  const feeds: Record<string, ort.Tensor> = {
-    input_ids: new ort.Tensor('int64', inputIdsBig, [1, seqLen]),
-    attention_mask: new ort.Tensor('int64', attentionBig, [1, seqLen]),
-  };
-
-  if (state.session.inputNames.includes('token_type_ids')) {
-    feeds.token_type_ids = new ort.Tensor(
-      'int64',
-      new BigInt64Array(seqLen).fill(0n),
-      [1, seqLen],
+    const rawInput = `${job.title.trim()}\n${job.description.trim()}`.slice(0, MAX_RAW_INPUT_CHARS);
+    const rawIds = state.tokenizer.encode(rawInput, { add_special_tokens: true });
+    const ids = truncateHeadTailTokenIds(
+      rawIds,
+      state.metaSpec.max_length,
+      state.metaSpec.head_tokens,
+      state.metaSpec.tail_tokens,
+      {
+        clsTokenId: state.tokenizer.clsTokenId,
+        sepTokenId: state.tokenizer.sepTokenId,
+      },
     );
-  }
 
-  const outputs = await state.session.run(feeds);
-  const firstOutputName = state.session.outputNames[0];
-  const outputTensor = firstOutputName ? outputs[firstOutputName] : Object.values(outputs)[0];
-  if (!outputTensor) {
-    throw new Error('ONNX model returned no output tensors.');
-  }
+    const seqLen = ids.length;
+    const inputIdsBig = BigInt64Array.from(ids, (id) => BigInt(id));
+    const attentionBig = new BigInt64Array(seqLen).fill(1n);
 
-  const data = outputTensor.data as Float32Array | number[];
-  const scam = Number(data[0] ?? 0);
-  const ghost = Number(data[1] ?? 0);
-  return {
-    scam: Number.isFinite(scam) ? scam : 0,
-    ghost: Number.isFinite(ghost) ? ghost : 0,
-  };
+    const feeds: Record<string, ort.Tensor> = {
+      input_ids: new ort.Tensor('int64', inputIdsBig, [1, seqLen]),
+      attention_mask: new ort.Tensor('int64', attentionBig, [1, seqLen]),
+    };
+
+    if (state.session.inputNames.includes('token_type_ids')) {
+      feeds.token_type_ids = new ort.Tensor(
+        'int64',
+        new BigInt64Array(seqLen).fill(0n),
+        [1, seqLen],
+      );
+    }
+
+    let outputs: ort.InferenceSession.OnnxValueMapType | null = null;
+    try {
+      outputs = await state.session.run(feeds);
+      const firstOutputName = state.session.outputNames[0];
+      const outputTensor = firstOutputName ? outputs[firstOutputName] : Object.values(outputs)[0];
+      if (!outputTensor) {
+        throw new Error('ONNX model returned no output tensors.');
+      }
+
+      const data = outputTensor.data as Float32Array | number[];
+      const scam = Number(data[0] ?? 0);
+      const ghost = Number(data[1] ?? 0);
+      return {
+        scam: Number.isFinite(scam) ? scam : 0,
+        ghost: Number.isFinite(ghost) ? ghost : 0,
+      };
+    } finally {
+      for (const tensor of Object.values(feeds)) {
+        tensor.dispose?.();
+      }
+      if (outputs) {
+        for (const tensor of Object.values(outputs)) {
+          (tensor as ort.Tensor | undefined)?.dispose?.();
+        }
+      }
+    }
+  });
 }
 
 export async function scoreJobInOffscreen(
@@ -292,8 +318,12 @@ export async function scoreJobInOffscreen(
     }
   }
 
-  const features = extractFeatures(job, atsVerification);
-  const scored = scoreWithMetaModel(state.metaSpec, features, textLogits, {
+  const effectiveSpec =
+    modelMode === 'heuristic_fallback' ? DEFAULT_META_MODEL : state.metaSpec;
+  const defaultDaysOpenLog =
+    effectiveSpec.feature_stats?.days_open_log?.mean ?? NEUTRAL_DAYS_OPEN_LOG;
+  const features = extractFeatures(job, atsVerification, { defaultDaysOpenLog });
+  const scored = scoreWithMetaModel(effectiveSpec, features, textLogits, {
     modelMode,
     daysOpen: job.daysOpen,
     descriptionLength: job.description.length,
@@ -312,8 +342,8 @@ export async function scoreJobInOffscreen(
     rawLogits: modelMode === 'onnx' ? textLogits : undefined,
     backend,
     modelMode,
-    isPlaceholderModel: Boolean(state.metaSpec.is_placeholder),
-    modelVersion: state.metaSpec.version,
+    isPlaceholderModel: Boolean(effectiveSpec.is_placeholder),
+    modelVersion: effectiveSpec.version,
     latencyMs,
     coldLoadMs: state.coldLoadMs,
     cacheHit: false,

@@ -3,7 +3,7 @@ import { extractAshbyJob } from './ashby';
 import { extractGreenhouseJob } from './greenhouse';
 import { extractLeverJob } from './lever';
 import { extractLinkedInJob } from './linkedin';
-import { detectCompensation, detectRemote, detectRepostSignal, parseRelativeDaysOpen } from './utils';
+import { detectCompensation, detectRemote, detectRepostSignal } from './utils';
 
 export function detectPlatform(url: string): SupportedPlatform | null {
   try {
@@ -56,7 +56,7 @@ export function createManualJob(
     title: title?.trim() || 'Manual Job Description',
     company: company?.trim() || '',
     description: trimmed,
-    daysOpen: parseRelativeDaysOpen(trimmed),
+    daysOpen: undefined,
     reposted: detectRepostSignal(trimmed),
     hasCompensation: comp.hasCompensation,
     compensationText: comp.compensationText,

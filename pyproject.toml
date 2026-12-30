@@ -29,6 +29,7 @@ dev = [
     "pytest-asyncio",
     "ruff",
     "respx",
+    "gradio>=5.0,<6",
 ]
 
 [build-system]

@@ -15,15 +15,22 @@ import numpy as np
 import pytest
 
 from space.app import EXAMPLES, analyze_posting
-from space.ats_fetch import FetchedPosting, fetch_ats_posting, parse_ats_url
+from space.ats_fetch import (
+    MAX_RESPONSE_BYTES,
+    FetchedPosting,
+    fetch_ats_posting,
+    parse_ats_url,
+)
 from space.benchmarks import load_benchmark_summary
 from space.scorer import (
     DEFAULT_META_MODEL,
     NEUTRAL_DAYS_OPEN_LOG,
     GhostJobScorer,
+    _evaluate_head,
     build_head_tail_text,
     compute_boilerplate_ratio,
     compute_urgent_language_score,
+    describe_feature,
     detect_compensation,
     detect_free_email_domain,
     detect_remote,
@@ -31,6 +38,8 @@ from space.scorer import (
     extract_features,
     get_risk_tier,
     html_to_clean_text,
+    parse_iso_days_open,
+    parse_relative_days_open,
     score_with_meta_model,
     sigmoid,
     standardize,
@@ -84,8 +93,10 @@ class _FakeOnnxSession:
         self._input_names = input_names or ["input_ids", "attention_mask", "token_type_ids"]
         self._raise_on_run = raise_on_run
         self.last_feeds: dict[str, np.ndarray] | None = None
+        self.get_inputs_calls = 0
 
     def get_inputs(self) -> list[_FakeInput]:
+        self.get_inputs_calls += 1
         return [_FakeInput(name) for name in self._input_names]
 
     def run(self, output_names: Any, feeds: dict[str, np.ndarray]) -> list[np.ndarray]:
@@ -173,14 +184,51 @@ def test_html_cleaning_and_regex_extractors() -> None:
     assert "alert" not in cleaned
     assert "color:red" not in cleaned
     assert "Hello Team" in cleaned
-    assert "- Python & SQL" in cleaned
+    assert "Python & SQL" in cleaned
+    assert "- Python & SQL" not in cleaned
     assert "'Quote' !" in cleaned
+
+    # Entity-encoded Greenhouse HTML tags and math inequalities.
+    assert html_to_clean_text("&lt;p&gt;Build APIs.&lt;/p&gt;") == "Build APIs."
+    assert html_to_clean_text("&lt;script&gt;alert(1)&lt;/script&gt;<p>Hi</p>") == "Hi"
+    assert (
+        html_to_clean_text("experience < 5 years and salary > 100k")
+        == "experience < 5 years and salary > 100k"
+    )
+    assert html_to_clean_text("<ul><li>Python &amp; SQL</li></ul>") == "Python & SQL"
 
     comp = detect_compensation("Base salary: $150,000 - $180,000/yr plus bonus")
     assert comp["hasCompensation"] is True
     assert "$150,000" in comp["compensationText"]
     assert detect_compensation("We love innovation.")["hasCompensation"] is False
     assert detect_compensation("Coffee budget $25 per visit")["hasCompensation"] is False
+
+    # Funding rounds must NOT match as salary.
+    for funding in (
+        "$150M Series B",
+        "$1.5B",
+        "$20m",
+        "$100 million",
+        "$2 billion",
+        "Base salary: $150M",
+    ):
+        assert detect_compensation(funding)["hasCompensation"] is False, funding
+
+    # Valid compensation formats including trailing punctuation, k-ranges, /week, /hr.
+    for valid in (
+        "$1,200/week",
+        "$120k",
+        "$80k",
+        "$45/hr",
+        "$150,000 - $180,000/yr",
+        "$120k to $150k",
+        "120k to 150k",
+        "120k - 150k",
+        "€60,000 - €80,000",
+        "£45,000",
+        "$150,000.",
+    ):
+        assert detect_compensation(valid)["hasCompensation"] is True, valid
 
     assert detect_remote("Fully distributed role") is True
     assert detect_remote("On-site in Austin") is False
@@ -251,7 +299,42 @@ def test_extract_features_handles_defaults_and_ats_override() -> None:
     assert snake["repost_signal"] == 1.0
 
 
+def test_parse_relative_days_open_and_iso() -> None:
+    ref = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
+    # Bare durations without posting verb or 'ago' must return None.
+    for rejected in (
+        "first 90 days",
+        "in your first 90 days",
+        "5+ years experience",
+        "3+ years Python",
+        "garbage text 12345",
+        "",
+        None,
+    ):
+        assert parse_relative_days_open(rejected, now_dt=ref) is None, rejected
+
+    assert parse_relative_days_open("Posted 45 days ago", now_dt=ref) == pytest.approx(45.0)
+    assert parse_relative_days_open("3 weeks ago", now_dt=ref) == pytest.approx(21.0)
+    assert parse_relative_days_open("30+ days ago", now_dt=ref) == pytest.approx(30.0)
+    assert parse_relative_days_open("Reposted 1 month ago", now_dt=ref) == pytest.approx(30.0)
+    assert parse_relative_days_open("Posted today", now_dt=ref) == 0.0
+    assert parse_relative_days_open("today", now_dt=ref) == 0.0
+    assert parse_relative_days_open("just now", now_dt=ref) == 0.0
+    assert parse_relative_days_open("yesterday", now_dt=ref) == 1.0
+    assert parse_relative_days_open("2 hours ago", now_dt=ref) == pytest.approx(2.0 / 24.0)
+    assert parse_relative_days_open("2026-06-05", now_dt=ref) == pytest.approx(10.5)
+    assert parse_relative_days_open("Jun 5, 2026", now_dt=ref) == pytest.approx(10.5)
+    assert parse_iso_days_open("2026-06-05T12:00:00Z", now_dt=ref) == pytest.approx(10.0)
+
+
 def test_head_tail_text_and_token_truncation() -> None:
+    import inspect
+
+    assert inspect.signature(build_head_tail_text).parameters["max_chars"].default == 32_000
+    no_company = build_head_tail_text("Senior Eng", "Build APIs", "SecretCompanyXYZ")
+    assert no_company == "Senior Eng\nBuild APIs"
+    assert "SecretCompanyXYZ" not in no_company
+
     long_desc = "HEAD_MARKER " + ("x" * 5000) + " TAIL_MARKER"
     combined = build_head_tail_text("Senior Eng", long_desc, "Acme", max_chars=200)
     assert len(combined) <= 200
@@ -351,6 +434,32 @@ def test_monotonicity_invariants_and_reason_attribution() -> None:
     assert "ats_missing" in feats
     assert "free_email_domain" in feats
 
+    # has_compensation direction handling & suppression of misleading positive risk pill.
+    pos_dec = describe_feature(
+        "has_compensation", 1.0, "decreases_risk", {"compensationText": "$150k"}
+    )
+    assert pos_dec["label"] == "Salary disclosed"
+    pos_inc = describe_feature("has_compensation", 1.0, "increases_risk")
+    assert pos_inc["label"] != "Salary disclosed"
+    assert pos_inc["label"] == "Pay range note"
+    neg_desc = describe_feature("has_compensation", 0.0, "increases_risk")
+    assert neg_desc["label"] == "No salary disclosed"
+
+    bad_head = {
+        "intercept": 0.0,
+        "weights": {"has_compensation": 0.5, "free_email_domain": 1.0},
+        "platt_a": 1.0,
+        "platt_b": 0.0,
+    }
+    prob, attrs = _evaluate_head(
+        "scam",
+        bad_head,
+        {"has_compensation": 1.0, "free_email_domain": 1.0},
+        {},
+    )
+    assert prob == pytest.approx(sigmoid(1.5))  # probability unchanged
+    assert all(a["feature"] != "has_compensation" for a in attrs)
+
 
 def test_ghost_job_scorer_fallback_and_mocked_onnx(tmp_path: Path) -> None:
     # Metadata-only fallback when ONNX files are absent.
@@ -386,12 +495,48 @@ def test_ghost_job_scorer_fallback_and_mocked_onnx(tmp_path: Path) -> None:
     assert out_onnx["latencyMs"] >= 0.0
     assert out_onnx["textLogits"]["scam"] == pytest.approx(1.75)
     assert out_onnx["textLogits"]["ghost"] == pytest.approx(-0.5)
+    assert sess.get_inputs_calls == 1  # cached in __init__
+    # Unknown daysOpen defaults to active_spec's days_open_log mean (exact z-score 0.0).
+    spec_days_mean = float(onnx_scorer.spec["feature_stats"]["days_open_log"]["mean"])
+    out_unknown_age = onnx_scorer.score(
+        {"title": "Eng", "company": "Co", "description": "Valid", "daysOpen": None}
+    )
+    assert out_unknown_age["features"]["days_open_log"] == pytest.approx(spec_days_mean)
+    assert standardize(
+        "days_open_log",
+        out_unknown_age["features"]["days_open_log"],
+        onnx_scorer.spec["feature_stats"],
+    ) == pytest.approx(0.0, abs=1e-12)
+    # Heuristic fallback defaults unknown daysOpen to DEFAULT_META_MODEL mean (2.5).
+    out_fb_unknown = meta_only.score(
+        {"title": "Eng", "company": "Co", "description": "Valid", "daysOpen": None}
+    )
+    assert out_fb_unknown["features"]["days_open_log"] == pytest.approx(
+        DEFAULT_META_MODEL["feature_stats"]["days_open_log"]["mean"]
+    )
     assert sess.last_feeds is not None
     assert sess.last_feeds["input_ids"].shape == (1, 512)
     assert sess.last_feeds["attention_mask"].shape == (1, 512)
     assert "token_type_ids" in sess.last_feeds
     assert sess.last_feeds["input_ids"][0, 0] == 101
     assert sess.last_feeds["input_ids"][0, -1] == 102
+
+    # Live ATS postedAt populates days_open_log when job.daysOpen is None.
+    posted_10d = "2026-12-20T00:00:00Z"
+    expected_days = parse_iso_days_open(posted_10d)
+    assert expected_days is not None
+    ats_feats = extract_features(
+        {"title": "Eng", "company": "Co", "description": "Valid", "daysOpen": None},
+        ats={"status": "active", "postedAt": posted_10d},
+    )
+    assert ats_feats["days_open_log"] == pytest.approx(math.log1p(expected_days), abs=1e-6)
+    out_ats_days = onnx_scorer.score(
+        {"title": "Eng", "company": "Co", "description": "Valid", "daysOpen": None},
+        ats={"status": "active", "postedAt": posted_10d},
+    )
+    assert out_ats_days["features"]["days_open_log"] == pytest.approx(
+        math.log1p(expected_days), abs=1e-6
+    )
 
     # Without token_type_ids input & shape (2,) output.
     sess_no_tti = _FakeOnnxSession([0.2, 2.1], input_names=["input_ids", "attention_mask"])
@@ -401,17 +546,27 @@ def test_ghost_job_scorer_fallback_and_mocked_onnx(tmp_path: Path) -> None:
         tokenizer=tok,
     )
     out_2 = scorer_no_tti.score({"title": "Eng", "company": "Co", "description": "Desc"})
+    assert sess_no_tti.get_inputs_calls == 1
     assert sess_no_tti.last_feeds is not None
     assert "token_type_ids" not in sess_no_tti.last_feeds
     assert out_2["textLogits"]["scam"] == pytest.approx(0.2)
     assert out_2["textLogits"]["ghost"] == pytest.approx(2.1)
 
-    # Runtime inference error degrades gracefully.
+    # Runtime inference error degrades gracefully AND uses DEFAULT_META_MODEL.
     sess_err = _FakeOnnxSession([0.0, 0.0], raise_on_run=True)
     scorer_err = GhostJobScorer(models_dir=SPACE_DIR / "models", session=sess_err, tokenizer=tok)
-    out_err = scorer_err.score({"title": "Eng", "company": "Co", "description": "Desc"})
+    job_fb = {"title": "Eng", "company": "Co", "description": "Desc", "daysOpen": 30}
+    out_err = scorer_err.score(job_fb)
+    expected_fb = score_with_meta_model(
+        DEFAULT_META_MODEL,
+        extract_features(job_fb),
+        {"scam": 0.0, "ghost": 0.0},
+        context={"modelMode": "heuristic_fallback", "descriptionLength": 4, "daysOpen": 30.0},
+    )
     assert out_err["modelMode"] == "heuristic_fallback"
     assert out_err["backend"] == "metadata-only"
+    assert out_err["ghostScore"] == pytest.approx(expected_fb["ghostScore"])
+    assert out_err["scamScore"] == pytest.approx(expected_fb["scamScore"])
     assert "boom" in (out_err["notice"] or "")
 
     # Missing meta_model.json still triggers DEFAULT_META_MODEL placeholder notice.
@@ -462,10 +617,36 @@ def test_real_staged_onnx_model_loads_cleanly() -> None:
             "98765",
         ),
         ("https://boards.greenhouse.io/embed?gh_jid=42", "greenhouse", "embed", "42"),
-        ("https://jobs.lever.co/acme/abc-def-123", "lever", "acme", "abc-def-123"),
-        ("https://jobs.lever.co/acme/abc-def-123/apply", "lever", "acme", "abc-def-123"),
-        ("https://jobs.ashbyhq.com/openai/xyz-999", "ashby", "openai", "xyz-999"),
-        ("https://jobs.ashbyhq.com/openai/xyz-999/application", "ashby", "openai", "xyz-999"),
+        (
+            "https://boards.greenhouse.io/embed/job_app?for=stripe&token=12345",
+            "greenhouse",
+            "stripe",
+            "12345",
+        ),
+        (
+            "https://jobs.lever.co/acme/11111111-2222-3333-4444-555555555555",
+            "lever",
+            "acme",
+            "11111111-2222-3333-4444-555555555555",
+        ),
+        (
+            "https://jobs.lever.co/acme/11111111-2222-3333-4444-555555555555/apply",
+            "lever",
+            "acme",
+            "11111111-2222-3333-4444-555555555555",
+        ),
+        (
+            "https://jobs.ashbyhq.com/openai/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+            "ashby",
+            "openai",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        ),
+        (
+            "https://jobs.ashbyhq.com/openai/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee/application",
+            "ashby",
+            "openai",
+            "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        ),
     ],
 )
 def test_parse_ats_url_variants(
@@ -486,7 +667,11 @@ def test_parse_ats_url_variants(
         "https://www.linkedin.com/jobs/view/12345",
         "https://boards.greenhouse.io/stripe",
         "https://jobs.lever.co/only-board",
+        "https://jobs.lever.co/acme/jobs",
+        "https://jobs.lever.co/acme/apply",
         "https://jobs.ashbyhq.com/only-org",
+        "https://jobs.ashbyhq.com/openai/teams",
+        "https://jobs.ashbyhq.com/openai/jobs",
         "ftp://boards.greenhouse.io/stripe/jobs/123",
     ],
 )
@@ -496,8 +681,11 @@ def test_parse_ats_url_invalid(bad_url: str) -> None:
 
 def test_fetch_ats_posting_mocked_responses() -> None:
     fixed_now = datetime(2026, 12, 29, 12, 0, tzinfo=UTC)
+    lever_uuid = "11111111-2222-3333-4444-555555555555"
+    ashby_uuid_1 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee1"
+    ashby_uuid_2 = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeee2"
 
-    # Greenhouse 200.
+    # Greenhouse 200 with min_cents / max_cents / currency_type.
     def gh_ok(req: httpx.Request) -> httpx.Response:
         return httpx.Response(
             200,
@@ -507,7 +695,13 @@ def test_fetch_ats_posting_mocked_responses() -> None:
                 "location": {"name": "Remote - US"},
                 "content": "<p>Build calibrated models.</p>",
                 "first_published": "2026-12-19T12:00:00Z",
-                "pay_input_ranges": [{"currency": "USD", "min": 180000, "max": 220000}],
+                "pay_input_ranges": [
+                    {
+                        "currency_type": "USD",
+                        "min_cents": 18000000,
+                        "max_cents": 22000000,
+                    }
+                ],
             },
         )
 
@@ -522,7 +716,27 @@ def test_fetch_ats_posting_mocked_responses() -> None:
     assert res.job["description"] == "Build calibrated models."
     assert res.job["days_open"] == pytest.approx(10.0, abs=0.1)
     assert res.job["has_compensation"] is True
+    assert res.job["compensation_text"] == "USD 180,000 - 220,000"
     assert res.job["remote_flag"] is True
+
+    # Greenhouse fallback min/max/currency format.
+    with httpx.Client(
+        transport=httpx.MockTransport(
+            lambda _r: httpx.Response(
+                200,
+                json={
+                    "title": "Data Eng",
+                    "content": "<p>SQL pipelines</p>",
+                    "pay_input_ranges": [{"currency": "EUR", "min": 80000, "max": 95000}],
+                },
+            )
+        )
+    ) as client:
+        res_fb_pay = fetch_ats_posting(
+            "https://boards.greenhouse.io/stripe/jobs/124", client=client, now=fixed_now
+        )
+    assert res_fb_pay.job is not None
+    assert res_fb_pay.job["compensation_text"] == "EUR 80,000 - 95,000"
 
     # Greenhouse 404.
     with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(404))) as client:
@@ -532,7 +746,7 @@ def test_fetch_ats_posting_mocked_responses() -> None:
     assert res_404.status == "missing"
     assert res_404.http_status == 404
 
-    # Lever 200.
+    # Lever 200 assembling descriptionPlain + lists + additional.
     created_ms = int(datetime(2026, 12, 24, 12, 0, tzinfo=UTC).timestamp() * 1000)
     with httpx.Client(
         transport=httpx.MockTransport(
@@ -542,6 +756,13 @@ def test_fetch_ats_posting_mocked_responses() -> None:
                     "text": "Platform Engineer",
                     "categories": {"location": "NYC"},
                     "descriptionPlain": "Kubernetes and Go",
+                    "lists": [
+                        {
+                            "text": "Requirements",
+                            "content": "<ul><li>5 years Go</li><li>Distributed systems</li></ul>",
+                        }
+                    ],
+                    "additional": "<p>Benefits included</p>",
                     "createdAt": created_ms,
                     "salaryRange": {
                         "currency": "USD",
@@ -553,15 +774,23 @@ def test_fetch_ats_posting_mocked_responses() -> None:
             )
         )
     ) as client:
-        res_lev = fetch_ats_posting("https://jobs.lever.co/acme/abc", client=client, now=fixed_now)
+        res_lev = fetch_ats_posting(
+            f"https://jobs.lever.co/acme/{lever_uuid}", client=client, now=fixed_now
+        )
     assert res_lev.status == "active"
     assert res_lev.job is not None
+    assert "Kubernetes and Go" in res_lev.job["description"]
+    assert "Requirements" in res_lev.job["description"]
+    assert "5 years Go" in res_lev.job["description"]
+    assert "Benefits included" in res_lev.job["description"]
     assert res_lev.job["days_open"] == pytest.approx(5.0, abs=0.1)
     assert res_lev.job["has_compensation"] is True
 
     # Lever 429.
     with httpx.Client(transport=httpx.MockTransport(lambda _r: httpx.Response(429))) as client:
-        res_429 = fetch_ats_posting("https://jobs.lever.co/acme/abc", client=client, now=fixed_now)
+        res_429 = fetch_ats_posting(
+            f"https://jobs.lever.co/acme/{lever_uuid}", client=client, now=fixed_now
+        )
     assert res_429.status == "error"
     assert res_429.http_status == 429
 
@@ -569,7 +798,7 @@ def test_fetch_ats_posting_mocked_responses() -> None:
     ashby_payload = {
         "jobs": [
             {
-                "id": "job-1",
+                "id": ashby_uuid_1,
                 "title": "Research Scientist",
                 "location": "San Francisco",
                 "descriptionHtml": "<p>Distillation work.</p>",
@@ -582,16 +811,32 @@ def test_fetch_ats_posting_mocked_responses() -> None:
         transport=httpx.MockTransport(lambda _r: httpx.Response(200, json=ashby_payload))
     ) as client:
         found = fetch_ats_posting(
-            "https://jobs.ashbyhq.com/openai/job-1", client=client, now=fixed_now
+            f"https://jobs.ashbyhq.com/openai/{ashby_uuid_1}", client=client, now=fixed_now
         )
         missing = fetch_ats_posting(
-            "https://jobs.ashbyhq.com/openai/job-2", client=client, now=fixed_now
+            f"https://jobs.ashbyhq.com/openai/{ashby_uuid_2}", client=client, now=fixed_now
         )
     assert found.status == "active"
     assert found.job is not None
     assert found.job["compensation_text"] == "$200K - $260K"
     assert found.job["days_open"] == pytest.approx(2.0, abs=0.1)
     assert missing.status == "missing"
+
+    # Oversized (> 15 MB) response rejected cleanly.
+    class _HugeStream(httpx.SyncByteStream):
+        def __iter__(self):
+            chunk = b"x" * (1024 * 1024)
+            for _ in range((MAX_RESPONSE_BYTES // (1024 * 1024)) + 1):
+                yield chunk
+
+    with httpx.Client(
+        transport=httpx.MockTransport(lambda _r: httpx.Response(200, stream=_HugeStream()))
+    ) as client:
+        res_big = fetch_ats_posting(
+            "https://boards.greenhouse.io/stripe/jobs/1", client=client, now=fixed_now
+        )
+    assert res_big.status == "error"
+    assert "maximum allowed size" in res_big.message.lower()
 
     # Timeout & bad JSON & 500 error.
     def raise_timeout(_r: httpx.Request) -> httpx.Response:

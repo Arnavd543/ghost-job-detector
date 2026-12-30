@@ -5,35 +5,14 @@ import { defineConfig, type Plugin } from 'vite';
 const __dirname = fileURLToPath(new URL('.', import.meta.url));
 
 /**
- * Rewrites hardcoded CDN fallback URLs embedded in @huggingface/transformers
- * (e.g. `ONNX_ENV.wasm.wasmPaths = \`https://cdn.jsdelivr.net/npm/@huggingface/transformers@${...}/dist/\``)
- * to empty strings so the MV3 bundle contains ZERO external CDN URLs.
- * Actual WASM paths are always configured explicitly to `chrome.runtime.getURL('transformers/')`.
+ * onnxruntime-web's ort.bundle.min.mjs references `ort-wasm-simd-threaded.jsep.wasm`
+ * via `new URL(..., import.meta.url)`, causing Vite to emit a 28 MB duplicate into
+ * dist/assets/. Redirect it to the single copy in dist/transformers/.
  */
-function stripCdnUrlsPlugin(): Plugin {
-  const jsdelivrTemplateRe =
-    /`https:\/\/cdn\.jsdelivr\.net\/npm\/@huggingface\/transformers@\$\{[^}]+\}\/dist\/`/g;
-  const cdnGenericRe = /(['"`])https:\/\/(?:cdn\.jsdelivr\.net|unpkg\.com)\/[^'"`]*\1/g;
-
+function dedupeOrtWasmPlugin(): Plugin {
   return {
-    name: 'strip-cdn-urls',
-    enforce: 'pre',
-    transform(code, id) {
-      if (!id.includes('@huggingface/transformers') && !id.includes('onnxruntime-web')) {
-        return null;
-      }
-      if (!code.includes('cdn.jsdelivr.net') && !code.includes('unpkg.com')) {
-        return null;
-      }
-      const transformed = code
-        .replace(jsdelivrTemplateRe, '""')
-        .replace(cdnGenericRe, '""');
-      if (transformed === code) return null;
-      return { code: transformed, map: null };
-    },
+    name: 'dedupe-ort-wasm',
     generateBundle(_options, bundle) {
-      // 1. Delete duplicate emitted ORT WASM binaries from dist/assets/ —
-      //    matching ort-wasm*.{wasm,mjs} live in dist/transformers/ and are loaded via wasmPaths.
       const emittedWasmNames = new Set<string>();
       for (const [fileName, item] of Object.entries(bundle)) {
         if (item.type === 'asset' && /^assets\/ort-wasm.*\.wasm$/.test(fileName)) {
@@ -41,15 +20,10 @@ function stripCdnUrlsPlugin(): Plugin {
           delete bundle[fileName];
         }
       }
+      if (emittedWasmNames.size === 0) return;
 
-      // 2. Rewrite CDN URLs & any deleted duplicate asset URLs to local dist/transformers/
       for (const item of Object.values(bundle)) {
         if (item.type !== 'chunk') continue;
-        if (item.code.includes('cdn.jsdelivr.net') || item.code.includes('unpkg.com')) {
-          item.code = item.code
-            .replace(jsdelivrTemplateRe, '""')
-            .replace(cdnGenericRe, '""');
-        }
         for (const wasmName of emittedWasmNames) {
           if (item.code.includes(wasmName)) {
             item.code = item.code.replaceAll(
@@ -65,7 +39,7 @@ function stripCdnUrlsPlugin(): Plugin {
 
 export default defineConfig({
   base: './',
-  plugins: [stripCdnUrlsPlugin()],
+  plugins: [dedupeOrtWasmPlugin()],
   build: {
     outDir: 'dist',
     emptyOutDir: true,

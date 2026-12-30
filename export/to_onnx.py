@@ -398,8 +398,9 @@ def stage_artifacts(
     opset: int = 17,
     quant_type: str = "QInt8",
     per_channel: bool = True,
+    include_extension: bool = True,
 ) -> dict[str, Any]:
-    """Stage INT8 ONNX, tokenizer, config, meta_model.json, manifest.json, and reports."""
+    """Stage INT8 ONNX, minified tokenizer, config, meta_model.json, manifest.json, and reports."""
     meta = json.loads(meta_model_path.read_text(encoding="utf-8"))
     cfg = json.loads((ckpt_dir / "config.json").read_text(encoding="utf-8"))
 
@@ -413,12 +414,28 @@ def stage_artifacts(
             raise FileNotFoundError(f"Missing required checkpoint file: {src}")
         sources[name] = src
 
+    target_dirs = (ext_models_dir, space_models_dir) if include_extension else (space_models_dir,)
+    # Minify tokenizer.json once so manifest sha256/size match the staged file.
+    minified_tok = json.dumps(
+        json.loads(sources["tokenizer.json"].read_text(encoding="utf-8")),
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+
     files_manifest: dict[str, dict[str, Any]] = {}
-    for fname, src in sources.items():
-        files_manifest[fname] = {
-            "sha256": sha256_file(src),
-            "size_bytes": int(src.stat().st_size),
-        }
+    for target_dir in target_dirs:
+        target_dir.mkdir(parents=True, exist_ok=True)
+        for fname, src in sources.items():
+            dst = target_dir / fname
+            if fname == "tokenizer.json":
+                dst.write_bytes(minified_tok)
+            else:
+                shutil.copy2(src, dst)
+            if fname not in files_manifest:
+                files_manifest[fname] = {
+                    "sha256": sha256_file(dst),
+                    "size_bytes": int(dst.stat().st_size),
+                }
 
     manifest: dict[str, Any] = {
         "model_version": str(meta.get("version", "1.0.0")),
@@ -434,13 +451,9 @@ def stage_artifacts(
         "files": files_manifest,
     }
 
-    for target_dir in (ext_models_dir, space_models_dir):
-        target_dir.mkdir(parents=True, exist_ok=True)
-        for fname, src in sources.items():
-            shutil.copy2(src, target_dir / fname)
-        (target_dir / "manifest.json").write_text(
-            json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
-        )
+    manifest_text = json.dumps(manifest, indent=2) + "\n"
+    for target_dir in target_dirs:
+        (target_dir / "manifest.json").write_text(manifest_text, encoding="utf-8")
 
     copied_reports = copy_reports_to_space(reports_dir, space_reports_dir)
     return {"manifest": manifest, "copied_reports": copied_reports}
@@ -475,11 +488,37 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Copy staged artifacts & manifest.json to extension/public/models/ and space/models/.",
     )
+    parser.add_argument(
+        "--stage-only",
+        action="store_true",
+        help="Skip ONNX export/quantization and only stage existing artifacts.",
+    )
+    parser.add_argument(
+        "--skip-extension",
+        action="store_true",
+        help="When staging, skip extension/public/models/ and write only to space/models/.",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
+    quant_label = "QUInt8" if args.quant_type == "quint8" else "QInt8"
+
+    if args.stage_only:
+        staged = stage_artifacts(
+            args.int8_out,
+            ckpt_dir=args.ckpt,
+            meta_model_path=args.meta_model,
+            opset=args.opset,
+            quant_type=quant_label,
+            per_channel=args.per_channel,
+            include_extension=not args.skip_extension,
+        )
+        print(f"[export] Staged manifest: {json.dumps(staged['manifest'], indent=2)}")
+        print(f"[export] Copied reports to space/reports/: {staged['copied_reports']}")
+        return
+
     wrapped_pt, tokenizer, fp32_info = export_fp32_onnx(args.ckpt, args.fp32_out, opset=args.opset)
     print(f"[export] FP32 ONNX: {json.dumps(fp32_info, indent=2)}")
 
@@ -488,7 +527,6 @@ def main() -> None:
         comparison = compare_quant_types(wrapped_pt, tokenizer, args.fp32_out, args.int8_out.parent)
         print(f"[export] QuantType comparison: {json.dumps(comparison, indent=2)}")
 
-    quant_label = "QUInt8" if args.quant_type == "quint8" else "QInt8"
     quantize_onnx_dynamic_int8(
         args.fp32_out,
         args.int8_out,
@@ -512,6 +550,7 @@ def main() -> None:
             opset=args.opset,
             quant_type=quant_label,
             per_channel=args.per_channel,
+            include_extension=not args.skip_extension,
         )
         print(f"[export] Staged manifest: {json.dumps(staged['manifest'], indent=2)}")
         print(f"[export] Copied reports to space/reports/: {staged['copied_reports']}")

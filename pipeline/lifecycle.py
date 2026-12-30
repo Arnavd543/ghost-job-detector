@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import numpy as np
 import pandas as pd
@@ -136,8 +137,8 @@ def compute_lifecycle_frame(
 
     boards_lookup = _load_boards_lookup(boards_path)
     histories: dict[str, _PostingHistory] = {}
-    # Maps (company_norm, title_norm) -> earliest snapshot index per posting id
-    title_seen_first: dict[tuple[str, str], dict[str, int]] = {}
+    # Maps (company_norm, title_norm) -> set of posting IDs observed with that title
+    title_seen_ids: dict[tuple[str, str], set[str]] = {}
     boards_by_ats: dict[str, set[str]] = {}
 
     for snap_idx, snap_dir in enumerate(snap_dirs):
@@ -150,7 +151,7 @@ def compute_lifecycle_frame(
                 continue
 
             for snap_file in sorted(ats_dir.glob("*.json")):
-                token = snap_file.stem
+                token = unquote(snap_file.stem)
                 board_key = f"{ats}:{token}"
                 meta = ckpt_meta.get(board_key, {})
                 company = str(meta.get("company") or boards_lookup.get(board_key) or token)
@@ -192,9 +193,7 @@ def compute_lifecycle_frame(
                         hist.record(posting, snap_idx)
 
                     ct_key = (_normalize_key(posting.company), _normalize_key(posting.title))
-                    seen_ids = title_seen_first.setdefault(ct_key, {})
-                    if posting.id not in seen_ids:
-                        seen_ids[posting.id] = snap_idx
+                    title_seen_ids.setdefault(ct_key, set()).add(posting.id)
 
     rows: list[dict[str, Any]] = []
     for posting_id, hist in histories.items():
@@ -215,13 +214,14 @@ def compute_lifecycle_frame(
             if curr_idx - prev_idx > 1
         )
 
-        # Distinct IDs sharing (company, normalized_title) seen in earlier snapshots.
+        # Distinct IDs sharing (company, normalized_title) whose last snapshot closed
+        # strictly before this posting first appeared (excludes parallel headcount).
         ct_key = (_normalize_key(p.company), _normalize_key(p.title))
         my_first_idx = hist.snapshot_indices[0]
         prior_same_title = sum(
             1
-            for other_id, other_first_idx in title_seen_first.get(ct_key, {}).items()
-            if other_id != posting_id and other_first_idx < my_first_idx
+            for other_id in title_seen_ids.get(ct_key, set())
+            if other_id != posting_id and histories[other_id].snapshot_indices[-1] < my_first_idx
         )
         repost_count = disappear_reappear + prior_same_title
 

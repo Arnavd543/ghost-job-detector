@@ -32,10 +32,10 @@ describe('dist/ build artifacts verification', () => {
       permissions: string[];
       content_security_policy?: { extension_pages?: string };
       background?: { service_worker?: string };
-      content_scripts?: Array<{ js?: string[] }>;
+      content_scripts?: Array<{ js?: string[]; matches?: string[] }>;
       action?: { default_popup?: string };
       icons?: Record<string, string>;
-      web_accessible_resources?: Array<{ resources: string[] }>;
+      web_accessible_resources?: Array<{ resources: string[]; use_dynamic_url?: boolean }>;
     };
 
     expect(manifest.manifest_version).toBe(3);
@@ -61,14 +61,27 @@ describe('dist/ build artifacts verification', () => {
     const warResources = (manifest.web_accessible_resources ?? []).flatMap((w) => w.resources);
     expect(warResources.some((r) => r.startsWith('transformers/'))).toBe(true);
     expect(warResources.some((r) => r.startsWith('models/'))).toBe(true);
+    expect(manifest.content_scripts?.[0]?.matches).toContain('*://*.linkedin.com/*');
+    expect(manifest.web_accessible_resources?.[0]?.use_dynamic_url).toBe(true);
   });
 
-  it('dist/transformers/ contains ort-wasm*.wasm and .mjs files', () => {
+  it('enforces bundle budgets: total dist/ <= 60 MiB and dist/offscreen.js <= 500 KB', () => {
+    const totalBytes = walkFiles(DIST_DIR).reduce((sum, file) => sum + statSync(file).size, 0);
+    expect(totalBytes).toBeLessThanOrEqual(60 * 1024 * 1024);
+
+    const offscreenPath = join(DIST_DIR, 'offscreen.js');
+    expect(existsSync(offscreenPath)).toBe(true);
+    expect(statSync(offscreenPath).size).toBeLessThanOrEqual(500 * 1024);
+  });
+
+  it('dist/transformers/ contains ONLY ort-wasm-simd-threaded.jsep.wasm and ort-wasm-simd-threaded.jsep.mjs', () => {
     const transformersDir = join(DIST_DIR, 'transformers');
     expect(existsSync(transformersDir)).toBe(true);
-    const files = readdirSync(transformersDir);
-    expect(files.some((f) => /^ort-wasm.*\.wasm$/.test(f))).toBe(true);
-    expect(files.some((f) => /^ort-wasm.*\.mjs$/.test(f))).toBe(true);
+    const files = readdirSync(transformersDir).sort();
+    expect(files).toEqual([
+      'ort-wasm-simd-threaded.jsep.mjs',
+      'ort-wasm-simd-threaded.jsep.wasm',
+    ]);
   });
 
   it('dist/models/meta_model.json exists and passes schema check', () => {
@@ -126,11 +139,11 @@ describe('dist/ build artifacts verification', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('dist/assets/ has NO duplicate ort-wasm*.wasm or ort-wasm*.mjs files', () => {
+  it('dist/assets/ has NO ort-wasm* files', () => {
     const assetsDir = join(DIST_DIR, 'assets');
     if (!existsSync(assetsDir)) return;
     const files = readdirSync(assetsDir);
-    const duplicates = files.filter((f) => /^ort-wasm.*\.(wasm|mjs)$/.test(f));
+    const duplicates = files.filter((f) => /^ort-wasm/.test(f));
     expect(duplicates).toEqual([]);
   });
 });

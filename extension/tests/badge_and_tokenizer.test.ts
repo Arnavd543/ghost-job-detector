@@ -1,7 +1,7 @@
-import { PreTrainedTokenizer } from '@huggingface/transformers';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { RiskBadgeController } from '../src/ui/badge';
 import type { ScoreResult } from '../src/types';
+import { WordPieceTokenizer } from '../src/wordpiece';
 
 function makeSampleResult(): ScoreResult {
   return {
@@ -92,36 +92,63 @@ describe('Shadow DOM RiskBadgeController', () => {
     dismissBtn.click();
     expect(document.getElementById('ghost-job-detector-root')).toBeNull();
   });
+
+  it('prevents resurrection on same posting A after dismiss, but renders fresh for posting B', () => {
+    const badge = new RiskBadgeController();
+    const urlA = 'https://boards.greenhouse.io/acme/jobs/111';
+    const urlB = 'https://boards.greenhouse.io/acme/jobs/222';
+
+    const scoreA: ScoreResult = {
+      ...makeSampleResult(),
+      contentHash: 'hashA',
+      jobMeta: { platform: 'greenhouse', title: 'Role A', company: 'Acme', url: urlA },
+    };
+    const scoreB: ScoreResult = {
+      ...makeSampleResult(),
+      contentHash: 'hashB',
+      ghostScore: 0.12,
+      ghostTier: 'low',
+      jobMeta: { platform: 'greenhouse', title: 'Role B', company: 'Acme', url: urlB },
+    };
+
+    badge.showScore(scoreA);
+    expect(document.getElementById('ghost-job-detector-root')).not.toBeNull();
+
+    badge.dismiss();
+    expect(document.getElementById('ghost-job-detector-root')).toBeNull();
+
+    // Must NOT resurrect for posting A
+    badge.showScore(scoreA);
+    expect(document.getElementById('ghost-job-detector-root')).toBeNull();
+    badge.showLoading('Loading A...', urlA);
+    expect(document.getElementById('ghost-job-detector-root')).toBeNull();
+    badge.showError('Error A', urlA);
+    expect(document.getElementById('ghost-job-detector-root')).toBeNull();
+
+    // Calling showScore for posting B renders fresh
+    badge.showScore(scoreB);
+    const root = document.getElementById('ghost-job-detector-root');
+    expect(root).not.toBeNull();
+    expect(root!.shadowRoot?.textContent).toContain('12%');
+  });
 });
 
-describe('PreTrainedTokenizer compatibility smoke test', () => {
-  it('constructs PreTrainedTokenizer from minimal WordPiece JSON and returns number[] from encode()', () => {
+describe('WordPieceTokenizer compatibility smoke test', () => {
+  it('constructs WordPieceTokenizer from minimal WordPiece JSON and returns number[] from encode()', () => {
     const tokenizerJson = {
-      version: '1.0',
-      truncation: null,
-      padding: null,
-      added_tokens: [
-        { id: 0, content: '[PAD]', single_word: false, lstrip: false, rstrip: false, normalized: false, special: true },
-        { id: 1, content: '[UNK]', single_word: false, lstrip: false, rstrip: false, normalized: false, special: true },
-        { id: 2, content: '[CLS]', single_word: false, lstrip: false, rstrip: false, normalized: false, special: true },
-        { id: 3, content: '[SEP]', single_word: false, lstrip: false, rstrip: false, normalized: false, special: true },
-      ],
       normalizer: { type: 'Lowercase' },
-      pre_tokenizer: { type: 'Whitespace' },
+      added_tokens: [
+        { id: 0, content: '[PAD]', special: true },
+        { id: 1, content: '[UNK]', special: true },
+        { id: 2, content: '[CLS]', special: true },
+        { id: 3, content: '[SEP]', special: true },
+      ],
       post_processor: {
-        type: 'TemplateProcessing',
-        single: [
-          { SpecialToken: { id: '[CLS]', type_id: 0 } },
-          { Sequence: { id: 'A', type_id: 0 } },
-          { SpecialToken: { id: '[SEP]', type_id: 0 } },
-        ],
-        pair: [],
         special_tokens: {
-          '[CLS]': { id: '[CLS]', ids: [2], tokens: ['[CLS]'] },
-          '[SEP]': { id: '[SEP]', ids: [3], tokens: ['[SEP]'] },
+          '[CLS]': { ids: [2], tokens: ['[CLS]'] },
+          '[SEP]': { ids: [3], tokens: ['[SEP]'] },
         },
       },
-      decoder: { type: 'WordPiece', prefix: '##', cleanup: true },
       model: {
         type: 'WordPiece',
         unk_token: '[UNK]',
@@ -139,27 +166,13 @@ describe('PreTrainedTokenizer compatibility smoke test', () => {
       },
     };
 
-    const tokenizerConfig = {
-      do_lower_case: true,
-      unk_token: '[UNK]',
-      sep_token: '[SEP]',
-      pad_token: '[PAD]',
-      cls_token: '[CLS]',
-      model_max_length: 512,
-      tokenizer_class: 'BertTokenizer',
-    };
-
-    const tokenizer = new PreTrainedTokenizer(tokenizerJson, tokenizerConfig);
+    const tokenizer = new WordPieceTokenizer(tokenizerJson);
     const ids = tokenizer.encode('Senior Engineer remote', { add_special_tokens: true });
     expect(Array.isArray(ids)).toBe(true);
-    expect(ids.length).toBe(5);
-    expect(ids[0]).toBe(2); // [CLS]
-    expect(ids[ids.length - 1]).toBe(3); // [SEP]
-    expect(ids.every((n) => typeof n === 'number')).toBe(true);
-
-    // Confirm special token ID access pattern used in src/inference.ts
-    const rec = tokenizer as unknown as Record<string, unknown>;
-    expect(typeof rec.cls_token_id === 'number' || rec.cls_token_id === undefined).toBe(true);
-    expect(typeof rec.sep_token_id === 'number' || rec.sep_token_id === undefined).toBe(true);
+    expect(ids).toEqual([2, 4, 5, 6, 3]);
+    expect(tokenizer.clsTokenId).toBe(2);
+    expect(tokenizer.sepTokenId).toBe(3);
+    expect(tokenizer.padTokenId).toBe(0);
+    expect(tokenizer.unkTokenId).toBe(1);
   });
 });

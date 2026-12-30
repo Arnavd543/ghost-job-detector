@@ -10,14 +10,14 @@
     "ghost": 6.262959927750661
   },
   "scam_head": {
-    "intercept": -2.751188189105256,
+    "intercept": -2.691546382564335,
     "weights": {
-      "text_scam_logit": 0.4053807876688124,
-      "has_compensation": 0.3184221294300422,
-      "description_len_log": -0.1543549042353361,
-      "has_company_logo": -0.04646339696045707,
-      "remote_flag": -0.0054624086522144285,
-      "urgent_language_score": -9.478736309115804e-05,
+      "text_scam_logit": 0.40845117614147874,
+      "has_compensation": 0.0,
+      "description_len_log": -0.15283231160678803,
+      "has_company_logo": -0.0369646099298604,
+      "remote_flag": -0.0016469363254931894,
+      "urgent_language_score": 0.00022587233705825485,
       "free_email_domain": 0.0
     },
     "platt_a": 1.0,
@@ -33,7 +33,8 @@
       "boilerplate_ratio": 0.0,
       "urgent_language_score": 0.0,
       "repost_signal": 0.6,
-      "ats_missing": 1.2
+      "ats_missing": 1.2,
+      "days_open_log": 0.35
     },
     "platt_a": 1.0,
     "platt_b": 0.0

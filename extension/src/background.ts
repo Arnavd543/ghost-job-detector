@@ -1,4 +1,11 @@
-import { parseAtsTarget, verifyAtsLiveness } from './ats_verify';
+import {
+  type AshbyBoardIndex,
+  type AtsTarget,
+  buildAshbyVerification,
+  fetchAshbyBoardIndex,
+  parseAtsTarget,
+  verifyAtsLiveness,
+} from './ats_verify';
 import { createManualJob } from './extractors/index';
 import { sha256Hex } from './hash';
 import type {
@@ -20,6 +27,11 @@ const ATS_CACHE_TTL_MS = 15 * 60 * 1000;
 
 interface CachedAtsEntry {
   result: AtsVerification;
+  expiresAt: number;
+}
+
+interface CachedAshbyBoardEntry {
+  jobs: AshbyBoardIndex;
   expiresAt: number;
 }
 
@@ -102,21 +114,64 @@ async function getSessionItem<T>(key: string): Promise<T | undefined> {
 async function setSessionItem<T>(key: string, value: T): Promise<void> {
   const storage = chrome.storage?.session;
   if (!storage) return;
-  await storage.set({ [key]: value });
+  try {
+    await storage.set({ [key]: value });
+  } catch {
+    try {
+      await storage.clear();
+      await storage.set({ [key]: value });
+    } catch {
+      // Swallow secondary storage quota failure so scoring still returns
+    }
+  }
 }
 
-async function getCachedOrVerifyAts(job: ExtractedJob): Promise<AtsVerification | undefined> {
-  const target = parseAtsTarget(job.url, job);
-  if (!target) return undefined;
+async function removeSessionItem(key: string): Promise<void> {
+  const storage = chrome.storage?.session;
+  if (!storage || typeof storage.remove !== 'function') return;
+  try {
+    await storage.remove(key);
+  } catch {
+    // Ignore storage removal errors
+  }
+}
+
+async function getCachedAtsResult(target: AtsTarget): Promise<AtsVerification | undefined> {
+  const now = Date.now();
+  if (target.platform === 'ashby') {
+    const boardKey = `${ATS_CACHE_PREFIX}ashby:${target.boardToken}`;
+    const cached = await getSessionItem<CachedAshbyBoardEntry>(boardKey);
+    if (cached && cached.expiresAt > now) {
+      return buildAshbyVerification(target, cached.jobs, now);
+    }
+    return undefined;
+  }
 
   const atsKey = `${ATS_CACHE_PREFIX}${target.platform}:${target.boardToken}:${target.jobId}`;
   const cached = await getSessionItem<CachedAtsEntry>(atsKey);
-  if (cached && cached.expiresAt > Date.now()) {
+  if (cached && cached.expiresAt > now) {
     return cached.result;
+  }
+  return undefined;
+}
+
+async function fetchAndCacheAts(target: AtsTarget): Promise<AtsVerification> {
+  if (target.platform === 'ashby') {
+    const boardRes = await fetchAshbyBoardIndex(target);
+    if (!boardRes.ok) {
+      return boardRes.verification;
+    }
+    const boardKey = `${ATS_CACHE_PREFIX}ashby:${target.boardToken}`;
+    await setSessionItem<CachedAshbyBoardEntry>(boardKey, {
+      jobs: boardRes.jobs,
+      expiresAt: Date.now() + ATS_CACHE_TTL_MS,
+    });
+    return buildAshbyVerification(target, boardRes.jobs, boardRes.checkedAt);
   }
 
   const verification = await verifyAtsLiveness(target);
   if (verification.status === 'active' || verification.status === 'missing') {
+    const atsKey = `${ATS_CACHE_PREFIX}${target.platform}:${target.boardToken}:${target.jobId}`;
     await setSessionItem<CachedAtsEntry>(atsKey, {
       result: verification,
       expiresAt: Date.now() + ATS_CACHE_TTL_MS,
@@ -156,6 +211,13 @@ async function requestOffscreenStatus(): Promise<RuntimeStatus> {
   return response.data;
 }
 
+function isTransientOnnxFailure(result: ScoreResult): boolean {
+  return (
+    result.modelMode === 'heuristic_fallback' &&
+    Boolean(result.notice?.includes('ONNX inference failed'))
+  );
+}
+
 export async function scoreJobWithCache(
   job: ExtractedJob,
   options?: { tabId?: number; skipCache?: boolean; skipAts?: boolean },
@@ -174,10 +236,27 @@ export async function scoreJobWithCache(
     }
   }
 
-  const atsVerification = options?.skipAts ? undefined : await getCachedOrVerifyAts(job);
+  let atsVerification: AtsVerification | undefined;
+  if (!options?.skipAts) {
+    const target = parseAtsTarget(job.url, job);
+    if (target) {
+      atsVerification = await getCachedAtsResult(target);
+      if (!atsVerification) {
+        // Warm up offscreen ONNX/WASM engine concurrently with the uncached ATS HTTP check
+        const [, fetched] = await Promise.all([
+          requestOffscreenStatus().catch(() => undefined),
+          fetchAndCacheAts(target),
+        ]);
+        atsVerification = fetched;
+      }
+    }
+  }
+
   const result = await requestOffscreenScore(job, contentHash, atsVerification);
 
-  await setSessionItem(scoreKey, result);
+  if (!isTransientOnnxFailure(result)) {
+    await setSessionItem(scoreKey, result);
+  }
   if (options?.tabId !== undefined) {
     await setSessionItem(`${TAB_CACHE_PREFIX}${options.tabId}`, result);
   }
@@ -217,6 +296,14 @@ export async function handleBackgroundMessage(
       case 'GET_RUNTIME_STATUS': {
         const status = await requestOffscreenStatus();
         return { ok: true, data: status };
+      }
+
+      case 'CLEAR_TAB_SCORE': {
+        const tabId = sender?.tab?.id;
+        if (tabId !== undefined) {
+          await removeSessionItem(`${TAB_CACHE_PREFIX}${tabId}`);
+        }
+        return { ok: true, data: null };
       }
 
       case 'CACHE_CLEAR': {

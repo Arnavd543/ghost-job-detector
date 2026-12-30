@@ -11,11 +11,13 @@ from typing import Any
 
 import numpy as np
 import pandas as pd
+from scipy.optimize import minimize
 from sklearn.linear_model import LogisticRegression
 from sklearn.metrics import log_loss
 from sklearn.model_selection import GroupKFold
 
 from eval.metrics import evaluate_binary_predictions, plot_reliability_diagram, save_json_report
+from space.scorer import NEUTRAL_DAYS_OPEN_LOG
 from training.calibration import (
     find_optimal_f1_threshold,
     fit_platt_on_logits,
@@ -43,6 +45,18 @@ SCAM_HEAD_FEATURES: tuple[str, ...] = (
     "urgent_language_score",
     "free_email_domain",
 )
+
+SCAM_HEAD_SIGN_BOUNDS: dict[str, tuple[float | None, float | None]] = {
+    "text_scam_logit": (0.0, None),
+    "has_compensation": (None, 0.0),
+    "has_company_logo": (None, 0.0),
+    "urgent_language_score": (0.0, None),
+    "free_email_domain": (0.0, None),
+    "description_len_log": (None, None),
+    "remote_flag": (None, None),
+}
+
+DAYS_OPEN_RUNTIME_PRIOR = 0.35
 
 # Strictly content-only / non-leaky features (NO days_open_log, NO source, NO lifecycle dates!)
 GHOST_HEAD_FEATURES: tuple[str, ...] = (
@@ -160,6 +174,45 @@ def _build_design_matrix(
     return np.column_stack(cols)
 
 
+def _fit_constrained_l2_logreg(
+    X: np.ndarray,
+    y: np.ndarray,
+    c_val: float,
+    weight_bounds: tuple[tuple[float | None, float | None], ...],
+) -> tuple[np.ndarray, float]:
+    """Fit L2-regularized logistic regression with box constraints via L-BFGS-B.
+
+    Matches sklearn's LogisticRegression(C=c_val) objective with unpenalized intercept:
+        sum(log(1 + exp(-y_signed * (X @ w + b)))) + (0.5 / C) * sum(w**2)
+    """
+    y_signed = 2.0 * y.astype(np.float64) - 1.0
+    n_features = X.shape[1]
+    inv_c = 1.0 / float(c_val)
+    theta0 = np.zeros(n_features + 1, dtype=np.float64)
+    bounds = [*weight_bounds, (None, None)]
+
+    def obj_and_grad(theta: np.ndarray) -> tuple[float, np.ndarray]:
+        w = theta[:n_features]
+        b = theta[n_features]
+        z = X @ w + b
+        margin = -y_signed * z
+        loss = float(np.sum(np.logaddexp(0.0, margin)) + 0.5 * inv_c * np.dot(w, w))
+        dl_dz = -y_signed * sigmoid_np(margin)
+        grad_w = X.T @ dl_dz + inv_c * w
+        grad_b = float(np.sum(dl_dz))
+        return loss, np.concatenate([grad_w, [grad_b]])
+
+    res = minimize(
+        obj_and_grad,
+        theta0,
+        method="L-BFGS-B",
+        jac=True,
+        bounds=bounds,
+        options={"maxiter": 1000, "ftol": 1e-12, "gtol": 1e-8},
+    )
+    return res.x[:n_features].copy(), float(res.x[n_features])
+
+
 def _fit_fusion_head_on_cal(
     *,
     head_name: str,
@@ -170,6 +223,7 @@ def _fit_fusion_head_on_cal(
     text_col_name: str,
     scaled_text_logits_cal: np.ndarray,
     stats: dict[str, dict[str, float]],
+    sign_bounds: dict[str, tuple[float | None, float | None]] | None = None,
     c_grid: tuple[float, ...] = (0.01, 0.03, 0.1, 0.3, 1.0, 3.0, 10.0),
     n_splits: int = 5,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
@@ -187,6 +241,17 @@ def _fit_fusion_head_on_cal(
         text_std = 1.0
     X_cal = X_raw.copy()
     X_cal[:, text_idx] = X_cal[:, text_idx] / text_std
+
+    weight_bounds: tuple[tuple[float | None, float | None], ...] | None = None
+    if sign_bounds is not None:
+        weight_bounds = tuple(sign_bounds.get(name, (None, None)) for name in feature_names)
+
+    def _fit_once(X_tr: np.ndarray, y_tr: np.ndarray, c_val: float) -> tuple[np.ndarray, float]:
+        if weight_bounds is not None:
+            return _fit_constrained_l2_logreg(X_tr, y_tr, c_val, weight_bounds)
+        clf = LogisticRegression(C=c_val, solver="lbfgs", max_iter=1000)
+        clf.fit(X_tr, y_tr)
+        return clf.coef_[0].copy(), float(clf.intercept_[0])
 
     unique_groups = np.unique(companies_cal)
     actual_splits = min(n_splits, len(unique_groups))
@@ -216,11 +281,10 @@ def _fit_fusion_head_on_cal(
         for tr_idx, va_idx in folds:
             if np.unique(y_cal[tr_idx]).size < 2:
                 continue
-            clf = LogisticRegression(C=c_val, solver="lbfgs", max_iter=1000)
-            clf.fit(X_cal[tr_idx], y_cal[tr_idx])
-            if clf.coef_[0, text_idx] <= 0.0:
+            w_fold, b_fold = _fit_once(X_cal[tr_idx], y_cal[tr_idx], c_val)
+            if w_fold[text_idx] <= 0.0:
                 text_w_ok = False
-            oof_linear[va_idx] = clf.decision_function(X_cal[va_idx])
+            oof_linear[va_idx] = X_cal[va_idx] @ w_fold + b_fold
         ll = float(log_loss(y_cal, np.clip(sigmoid_np(oof_linear), 1e-7, 1 - 1e-7)))
         cv_curve.append({"C": float(c_val), "oof_log_loss": ll, "positive_text_weight": text_w_ok})
         if text_w_ok and ll < best_ll:
@@ -233,9 +297,8 @@ def _fit_fusion_head_on_cal(
         best_c = min(cv_curve, key=lambda r: r["oof_log_loss"])["C"]
         best_oof = np.zeros(len(y_cal), dtype=np.float64)
         for tr_idx, va_idx in folds:
-            clf = LogisticRegression(C=best_c, solver="lbfgs", max_iter=1000)
-            clf.fit(X_cal[tr_idx], y_cal[tr_idx])
-            best_oof[va_idx] = clf.decision_function(X_cal[va_idx])
+            w_fold, b_fold = _fit_once(X_cal[tr_idx], y_cal[tr_idx], best_c)
+            best_oof[va_idx] = X_cal[va_idx] @ w_fold + b_fold
         best_ll = float(log_loss(y_cal, np.clip(sigmoid_np(best_oof), 1e-7, 1 - 1e-7)))
 
     # If noisy metadata worsens company-grouped OOF log-loss on cal, keep clean text-only
@@ -257,13 +320,21 @@ def _fit_fusion_head_on_cal(
             best_oof = platt_a * scaled_text_logits_cal + platt_b
     else:
         # Fit final head weights on full cal split with selected C
-        final_clf = LogisticRegression(C=best_c, solver="lbfgs", max_iter=1000)
-        final_clf.fit(X_cal, y_cal)
+        w_final, intercept = _fit_once(X_cal, y_cal, best_c)
         weights = {
-            name: float(final_clf.coef_[0, i] / (text_std if i == text_idx else 1.0))
+            name: float(w_final[i] / (text_std if i == text_idx else 1.0))
             for i, name in enumerate(feature_names)
         }
-        intercept = float(final_clf.intercept_[0])
+
+    if sign_bounds is not None:
+        for feat_name, (lo, hi) in sign_bounds.items():
+            if feat_name not in weights:
+                continue
+            val = weights[feat_name]
+            if lo is not None and val < lo - 1e-12:
+                raise AssertionError(f"{head_name}.{feat_name}={val} violates lower bound {lo}")
+            if hi is not None and val > hi + 1e-12:
+                raise AssertionError(f"{head_name}.{feat_name}={val} violates upper bound {hi}")
 
     platt_a, platt_b = 1.0, 0.0
     oof_probs = np.clip(sigmoid_np(best_oof), 0.0, 1.0)
@@ -284,6 +355,7 @@ def _fit_fusion_head_on_cal(
     diagnostics: dict[str, Any] = {
         "selected_C": float(best_c),
         "used_text_only_fallback": used_text_only_fallback,
+        "constrained_lbfgsb": weight_bounds is not None,
         "text_only_oof_log_loss": text_only_ll,
         "text_logit_std_cal": text_std,
         "n_cal": int(len(y_cal)),
@@ -295,6 +367,7 @@ def _fit_fusion_head_on_cal(
     }
     print(
         f"  [{head_name}] C={best_c} text_only_fb={used_text_only_fallback} "
+        f"constrained={weight_bounds is not None} "
         f"text_w={weights[text_col_name]:.4f} platt_a={platt_a:.4f} platt_b={platt_b:.4f} "
         f"ll={best_ll:.4f} (text_only={text_only_ll:.4f}) opt_thr={opt_thr:.3f}"
     )
@@ -413,6 +486,7 @@ def main(argv: list[str] | None = None) -> int:
         text_col_name="text_scam_logit",
         scaled_text_logits_cal=s_logits["cal"][e_cal, 0] / t_scam,
         stats=feature_stats,
+        sign_bounds=SCAM_HEAD_SIGN_BOUNDS,
     )
 
     ghost_head, ghost_diag = _fit_fusion_head_on_cal(
@@ -438,7 +512,7 @@ def main(argv: list[str] | None = None) -> int:
         stats=feature_stats,
     )
 
-    # Documented runtime prior overrides (for features always 0 / constant offline)
+    # Documented runtime prior overrides (for features always 0 / constant / tautological offline)
     prior_overrides: dict[str, Any] = {
         "ats_missing": {
             "weight": 1.2,
@@ -446,9 +520,17 @@ def main(argv: list[str] | None = None) -> int:
                 "Always 0.0 offline; guarantees missing ATS posting increases ghost risk "
                 "at runtime."
             ),
-        }
+        },
+        "days_open_log": {
+            "weight": DAYS_OPEN_RUNTIME_PRIOR,
+            "reason": (
+                "Tautological with offline staleness proxy; conservative non-negative runtime "
+                "prior so verified posting age contributes monotonically without offline leakage."
+            ),
+        },
     }
     ghost_head["weights"]["ats_missing"] = 1.2
+    ghost_head["weights"]["days_open_log"] = DAYS_OPEN_RUNTIME_PRIOR
 
     repost_std_cal = float(feats["cal"].loc[a_cal, "repost_signal"].std(ddof=0))
     if repost_std_cal < 1e-9:
@@ -541,12 +623,32 @@ def main(argv: list[str] | None = None) -> int:
         s_logits["test"][e_test, 0] / t_scam,
         feature_stats,
     )
+    # Neutralize days_open_log to train mean so offline days_open never leaks into metrics.
+    ats_test_feats_neutral = feats["test"].loc[a_test].copy()
+    ats_test_feats_neutral["days_open_log"] = feature_stats["days_open_log"]["mean"]
     p_ghost_fused = _score_matrix_with_head(
         meta_model_spec["ghost_head"],
-        feats["test"].loc[a_test],
+        ats_test_feats_neutral,
         "text_ghost_logit",
         s_logits["test"][a_test, 1] / t_ghost,
         feature_stats,
+    )
+    # Comparison print with NEUTRAL_DAYS_OPEN_LOG = 2.5 (used when posting age is unknown).
+    ats_test_feats_const = feats["test"].loc[a_test].copy()
+    ats_test_feats_const["days_open_log"] = NEUTRAL_DAYS_OPEN_LOG
+    p_ghost_fused_const = _score_matrix_with_head(
+        meta_model_spec["ghost_head"],
+        ats_test_feats_const,
+        "text_ghost_logit",
+        s_logits["test"][a_test, 1] / t_ghost,
+        feature_stats,
+    )
+    m_const_05 = evaluate_binary_predictions(y_ghost_test, p_ghost_fused_const, 0.5)
+    print(
+        f"  [comparison] ATS fused w/ days_open_log={NEUTRAL_DAYS_OPEN_LOG}: "
+        f"PR-AUC={m_const_05['pr_auc']:.4f} ROC-AUC={m_const_05['roc_auc']:.4f} "
+        f"F1@0.5={m_const_05['macro_f1']:.4f} Brier={m_const_05['brier_score']:.4f} "
+        f"ECE={m_const_05['ece']:.4f}"
     )
     # Cross-check scalar mirror matches vectorized evaluator on sample_idx
     vec_sample_scam = float(p_scam_fused[0])

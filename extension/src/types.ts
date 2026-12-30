@@ -170,6 +170,10 @@ export interface CacheClearMessage {
   type: 'CACHE_CLEAR';
 }
 
+export interface ClearTabScoreMessage {
+  type: 'CLEAR_TAB_SCORE';
+}
+
 export type ExtensionMessage =
   | ScoreJobMessage
   | ScoreManualTextMessage
@@ -177,7 +181,8 @@ export type ExtensionMessage =
   | GetRuntimeStatusMessage
   | OffscreenScoreRequestMessage
   | OffscreenStatusRequestMessage
-  | CacheClearMessage;
+  | CacheClearMessage
+  | ClearTabScoreMessage;
 
 export interface OkResponse<T> {
   ok: true;

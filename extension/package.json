@@ -8,11 +8,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "generate-icons": "node scripts/generate-icons.mjs",
     "build": "node scripts/build.mjs"
   },
   "dependencies": {
-    "@huggingface/transformers": "^3.7.2",
     "onnxruntime-web": "^1.21.0"
   },
   "devDependencies": {

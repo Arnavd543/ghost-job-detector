@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import math
 import random
-import re
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -14,10 +13,51 @@ import pandas as pd
 import torch
 from torch.utils.data import Dataset
 
+from space.scorer import (
+    BOILERPLATE_PATTERNS,
+    COMPENSATION_REGEX,
+    FREE_EMAIL_DOMAIN_REGEX,
+    NEUTRAL_DAYS_OPEN_LOG,
+    SALARY_KEYWORDS_REGEX,
+    URGENCY_SCAM_PATTERNS,
+    compute_boilerplate_ratio,
+    compute_urgent_language_score,
+    detect_remote,
+    detect_repost_signal,
+    truncate_head_tail_token_ids,
+)
+from space.scorer import (
+    detect_compensation as _detect_compensation_dict,
+)
+from space.scorer import (
+    detect_free_email_domain as _detect_free_email_int,
+)
 from training.baseline import DEFAULT_ATS_PATH, DEFAULT_EMSCAD_PATH, derive_ats_ghost_proxy
 from training.splits import assert_split_invariants, company_time_split_with_report
 
-NEUTRAL_DAYS_OPEN_LOG = 2.5
+__all__ = [
+    "BOILERPLATE_PATTERNS",
+    "COMPENSATION_REGEX",
+    "FREE_EMAIL_DOMAIN_REGEX",
+    "METADATA_FEATURE_NAMES",
+    "NEUTRAL_DAYS_OPEN_LOG",
+    "SALARY_KEYWORDS_REGEX",
+    "URGENCY_SCAM_PATTERNS",
+    "MultiTaskJobDataset",
+    "compute_boilerplate_ratio",
+    "compute_urgent_language_score",
+    "detect_compensation",
+    "detect_free_email_domain",
+    "detect_remote",
+    "detect_repost_signal",
+    "extract_metadata_features",
+    "get_device",
+    "load_unified_splits",
+    "make_dynamic_collate_fn",
+    "pretokenize_head_tail",
+    "seed_everything",
+    "truncate_head_tail_token_ids",
+]
 
 METADATA_FEATURE_NAMES: tuple[str, ...] = (
     "days_open_log",
@@ -31,85 +71,6 @@ METADATA_FEATURE_NAMES: tuple[str, ...] = (
     "repost_signal",
     "ats_missing",
 )
-
-# Exact mirrors of extension/src/extractors/features.ts (19 patterns)
-URGENCY_SCAM_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(pat, re.IGNORECASE)
-    for pat in (
-        r"\bwire\s+transfer\b",
-        r"\bwestern\s+union\b",
-        r"\btelegram\b",
-        r"\bwhatsapp\b",
-        r"\bprocessing\s+fee\b",
-        r"\bregistration\s+fee\b",
-        r"\bupfront\s+(?:fee|payment|deposit|cost)\b",
-        r"\bguaranteed\s+(?:income|pay|earnings|profit)\b",
-        r"\bno\s+experience\s+(?:required|needed|necessary)\b",
-        r"\bapply\s+immediately\b",
-        r"\burgent(?:ly)?\s+(?:hiring|need|opening)\b",
-        r"\bearn\s+\$?\d{2,4}(?:,\d{3})?\s*(?:\/|\s+per\s+|\s+a\s+)(?:day|week)\b",
-        r"\bcheck\s+cashing\b",
-        r"\b(?:cashier'?s?\s+check|buy\s+gift\s+cards|mystery\s+shopper)\b",
-        r"\b(?:crypto(?:currency)?|bitcoin|usdt)\b",
-        r"\b(?:ssn|social\s+security\s+number|bank\s+(?:account\s+)?details|routing\s+number)\b",
-        r"\b(?:quick|easy|fast)\s+(?:money|cash)\b",
-        r"\bact\s+now\b",
-        r"\blimited\s+spots?\s+(?:left|available)\b",
-    )
-)
-
-FREE_EMAIL_DOMAIN_REGEX = re.compile(
-    r"[a-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook|protonmail|proton|icloud|aol|live|gmx)\.com\b",
-    re.IGNORECASE,
-)
-
-# Exact mirrors of extension/src/extractors/features.ts (10 patterns)
-BOILERPLATE_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
-    re.compile(pat, re.IGNORECASE)
-    for pat in (
-        r"\bequal\s+opportunity\s+employer\b",
-        r"\bfast-paced\s+environment\b",
-        r"\bwear\s+many\s+hats\b",
-        r"\bself-starter\b",
-        r"\brockstar\b|\bninja\b|\bguru\b",
-        r"\bcompetitive\s+(?:salary|compensation)\s+and\s+benefits\b",
-        r"\bother\s+duties\s+as\s+assigned\b",
-        r"\bpassionate\s+about\s+what\s+we\s+do\b",
-        r"\bcontinuous\s+pipeline\b|\bevergreen\b|\btalent\s+pool\b",
-        r"\bwe\s+accept\s+applications\s+on\s+an\s+ongoing\s+basis\b",
-    )
-)
-
-# Exact mirrors of extension/src/extractors/utils.ts
-COMPENSATION_REGEX = re.compile(
-    r"(\$\s?\d{2,3}(?:,\d{3})?(?:\.\d{2})?\s*(?:[-–—to]+\s*\$?\s?\d{2,3}(?:,\d{3})?(?:\.\d{2})?)?\s*"
-    r"(?:\/?\s*(?:yr|year|annually|annual|hr|hour|hourly|mo|month|k)\b)?"
-    r"|\b\d{2,3}\s?k\s*(?:[-–—to]+\s*\$?\d{2,3}\s?k)\b"
-    r"|(?:€|£)\s?\d{2,3}(?:,\d{3})?(?:\s*[-–—to]+\s*(?:€|£)?\s?\d{2,3}(?:,\d{3})?)?)",
-    re.IGNORECASE,
-)
-
-SALARY_KEYWORDS_REGEX = re.compile(
-    r"\b(?:base salary|compensation range|pay range|salary range|hourly rate|annual salary)"
-    r"\s*[:\-]?\s*([^\n]{3,80})",
-    re.IGNORECASE,
-)
-
-_COMP_FALLBACK_TOKEN_RE = re.compile(
-    r"\d{3}|\b(?:k|hr|hour|yr|year|annual|mo|month)\b", re.IGNORECASE
-)
-_REMOTE_REGEX = re.compile(
-    r"\b(?:remote|work from home|wfh|fully distributed|anywhere in the (?:us|world)|telecommute)\b",
-    re.IGNORECASE,
-)
-_REPOST_REGEX = re.compile(r"\b(?:reposted|re-posted|relisted|re-listed)\b", re.IGNORECASE)
-_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
-_NON_ALNUM_SPACE_RE = re.compile(r"[^a-z0-9\s]")
-
-
-def _js_round(x: float) -> int:
-    """Match JavaScript Math.round() for non-negative numbers."""
-    return int(math.floor(x + 0.5))
 
 
 def seed_everything(seed: int = 42) -> None:
@@ -132,79 +93,14 @@ def get_device() -> torch.device:
     return torch.device("cpu")
 
 
-def compute_urgent_language_score(text: str) -> float:
-    """Exact Python mirror of extension/src/extractors/features.ts computeUrgentLanguageScore."""
-    if not text:
-        return 0.0
-    hits = sum(1 for pattern in URGENCY_SCAM_PATTERNS if pattern.search(text))
-    if hits == 0:
-        return 0.0
-    return min(1.0, _js_round((hits / 4.0) * 1000.0) / 1000.0)
-
-
 def detect_free_email_domain(text: str) -> float:
-    """Exact Python mirror of extension/src/extractors/features.ts detectFreeEmailDomain."""
-    if not text:
-        return 0.0
-    return 1.0 if FREE_EMAIL_DOMAIN_REGEX.search(text) else 0.0
-
-
-def compute_boilerplate_ratio(description: str) -> float:
-    """Exact Python mirror of extension/src/extractors/features.ts computeBoilerplateRatio."""
-    if not description or not description.strip():
-        return 0.0
-
-    raw_parts = _SENTENCE_SPLIT_RE.split(description)
-    sentences: list[str] = []
-    for part in raw_parts:
-        cleaned = _NON_ALNUM_SPACE_RE.sub("", part.strip().lower())
-        if len(cleaned) >= 20:
-            sentences.append(cleaned)
-
-    duplicate_ratio = 0.0
-    if sentences:
-        seen: set[str] = set()
-        duplicates = 0
-        for sentence in sentences:
-            if sentence in seen:
-                duplicates += 1
-            else:
-                seen.add(sentence)
-        duplicate_ratio = duplicates / len(sentences)
-
-    cue_hits = sum(1 for pattern in BOILERPLATE_PATTERNS if pattern.search(description))
-    cue_ratio = min(1.0, cue_hits / 5.0)
-    return min(1.0, _js_round((duplicate_ratio * 0.55 + cue_ratio * 0.65) * 1000.0) / 1000.0)
+    """Type-preserving float wrapper around space.scorer.detect_free_email_domain."""
+    return float(_detect_free_email_int(text))
 
 
 def detect_compensation(text: str) -> bool:
-    """Exact Python mirror of extension/src/extractors/utils.ts detectCompensation."""
-    if not text:
-        return False
-    kw_match = SALARY_KEYWORDS_REGEX.search(text)
-    if kw_match and kw_match.group(1):
-        if COMPENSATION_REGEX.search(kw_match.group(1)):
-            return True
-    direct_match = COMPENSATION_REGEX.search(text)
-    if direct_match and direct_match.group(0):
-        matched = direct_match.group(0).strip()
-        if _COMP_FALLBACK_TOKEN_RE.search(matched):
-            return True
-    return False
-
-
-def detect_remote(text: str) -> bool:
-    """Exact Python mirror of extension/src/extractors/utils.ts detectRemote."""
-    if not text:
-        return False
-    return bool(_REMOTE_REGEX.search(text))
-
-
-def detect_repost_signal(text: str) -> bool:
-    """Exact Python mirror of extension/src/extractors/utils.ts detectRepostSignal."""
-    if not text:
-        return False
-    return bool(_REPOST_REGEX.search(text))
+    """Type-preserving bool wrapper around space.scorer.detect_compensation."""
+    return bool(_detect_compensation_dict(text)["hasCompensation"])
 
 
 def _is_true_flag(val: Any) -> bool:
@@ -296,48 +192,6 @@ def extract_metadata_features(df: pd.DataFrame) -> pd.DataFrame:
         )
 
     return pd.DataFrame(rows, index=df.index, columns=list(METADATA_FEATURE_NAMES))
-
-
-def truncate_head_tail_token_ids(
-    ids: list[int],
-    max_length: int = 512,
-    head_tokens: int = 256,
-    tail_tokens: int = 256,
-    cls_token_id: int | None = None,
-    sep_token_id: int | None = None,
-) -> list[int]:
-    """Line-by-line Python mirror of extension/src/extractors/utils.ts truncateHeadTailTokenIds."""
-    if max_length <= 0:
-        return []
-    if len(ids) <= max_length:
-        return list(ids)
-
-    has_cls = cls_token_id is not None and ids[0] == cls_token_id
-    has_sep = sep_token_id is not None and ids[-1] == sep_token_id
-
-    first = [ids[0]] if has_cls else []
-    last = [ids[-1]] if has_sep else []
-    content_start = 1 if has_cls else 0
-    content_end = len(ids) - 1 if has_sep else len(ids)
-    content = ids[content_start:content_end]
-
-    budget = max(0, max_length - len(first) - len(last))
-    if len(content) <= budget:
-        return first + content + last
-
-    keep_head = min(head_tokens, budget)
-    keep_tail = min(tail_tokens, budget - keep_head)
-
-    if head_tokens + tail_tokens > budget and budget > 0:
-        keep_head = math.floor((budget * head_tokens) / (head_tokens + tail_tokens))
-        keep_tail = budget - keep_head
-
-    total_head = min(len(content), keep_head)
-    total_tail = min(len(content) - total_head, keep_tail)
-
-    head_slice = content[:total_head]
-    tail_slice = content[len(content) - total_tail :] if total_tail > 0 else []
-    return first + head_slice + tail_slice + last
 
 
 def _build_clean_text(df: pd.DataFrame) -> pd.Series:

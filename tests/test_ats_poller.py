@@ -363,29 +363,34 @@ def test_compute_lifecycle_frame_multi_snapshot(tmp_path: Path) -> None:
         }
         (tmp_path / date_str / "checkpoint.json").write_text(json.dumps(ckpt), encoding="utf-8")
 
-    # Day 0: job 1 (disappears on day 10, reappears on day 20), job 2 (changes description)
+    # Day 0: job 1 (disappears on day 10, reappears on day 20), job 2 (changes description),
+    # job 4 (closes after day 0, replaced by job 5 with same title on day 10).
     _write_snap(
         "2026-01-01",
         [
             {"id": 1, "title": "Backend Engineer", "content": "<p>Original A</p>"},
             {"id": 2, "title": "Frontend Engineer", "content": "<p>V1</p>"},
+            {"id": 4, "title": "Staff SRE", "content": "<p>Original SRE</p>"},
         ],
     )
-    # Day 10: job 1 absent, job 2 edited, job 3 new ID with same title as job 1
+    # Day 10: job 1 absent (still opens again day 20 -> concurrent), job 2 edited,
+    # job 3 new ID with same title as job 1, job 5 new ID replacing closed job 4.
     _write_snap(
         "2026-01-11",
         [
             {"id": 2, "title": "Frontend Engineer", "content": "<p>V2</p>"},
-            {"id": 3, "title": "  backend   engineer ", "content": "<p>Reposted role</p>"},
+            {"id": 3, "title": "  backend   engineer ", "content": "<p>Parallel headcount</p>"},
+            {"id": 5, "title": "  staff   sre ", "content": "<p>Reposted SRE</p>"},
         ],
     )
-    # Day 20: job 1 reappears, job 2 unchanged from V2, job 3 still present
+    # Day 20: job 1 reappears, job 2 unchanged from V2, job 3 & 5 still present.
     _write_snap(
         "2026-01-21",
         [
             {"id": 1, "title": "Backend Engineer", "content": "<p>Original A</p>"},
             {"id": 2, "title": "Frontend Engineer", "content": "<p>V2</p>"},
-            {"id": 3, "title": "backend engineer", "content": "<p>Reposted role</p>"},
+            {"id": 3, "title": "backend engineer", "content": "<p>Parallel headcount</p>"},
+            {"id": 5, "title": "staff sre", "content": "<p>Reposted SRE</p>"},
         ],
     )
 
@@ -412,4 +417,29 @@ def test_compute_lifecycle_frame_multi_snapshot(tmp_path: Path) -> None:
     assert j3["last_seen"] == pd.Timestamp("2026-01-21T00:00:00Z")
     assert j3["days_open"] == pytest.approx(10.0)
     assert j3["n_snapshots_seen"] == 2
-    assert j3["repost_count"] == 1  # new ID sharing normalized title seen in earlier snapshot
+    assert j3["repost_count"] == 0  # job 1 still open at day 21 -> parallel headcount, not repost
+
+    j5 = by_id.loc["greenhouse:acme:5"]
+    assert j5["repost_count"] == 1  # job 4 closed on day 0 strictly before job 5 opened on day 11
+
+
+@respx.mock
+async def test_poll_boards_sanitizes_special_token_and_roundtrips(tmp_path: Path) -> None:
+    token = "acme/sub?team=1"
+    boards = [{"ats": "greenhouse", "token": token, "company": "Acme Sub"}]
+    respx.get(build_board_url("greenhouse", token)).mock(
+        return_value=httpx.Response(200, json={"jobs": [{"id": 99, "title": "Eng"}]})
+    )
+    ckpt = await poll_boards(
+        boards, tmp_path, snapshot_date="2026-02-02", max_rps=100.0, max_concurrency=1
+    )
+    rec = ckpt["boards"][f"greenhouse:{token}"]
+    assert rec["status"] == "ok"
+    assert rec["path"] == "greenhouse/acme%2Fsub%3Fteam%3D1.json"
+    assert (tmp_path / "2026-02-02" / rec["path"]).is_file()
+
+    # Round-trip unquote in compute_lifecycle_frame recovers original board key & company.
+    df, _ = compute_lifecycle_frame(tmp_path, boards_path=None)
+    row = df.iloc[0]
+    assert row["board_token"] == token
+    assert row["company"] == "Acme Sub"

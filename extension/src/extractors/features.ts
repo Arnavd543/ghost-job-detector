@@ -1,5 +1,10 @@
 import type { AtsVerification, ExtractedJob, FeatureVector } from '../types';
-import { detectCompensation, detectRemote, detectRepostSignal } from './utils';
+import {
+  detectCompensation,
+  detectRemote,
+  detectRepostSignal,
+  parseRelativeDaysOpen,
+} from './utils';
 
 const URGENCY_SCAM_PATTERNS: RegExp[] = [
   /\bwire\s+transfer\b/i,
@@ -97,9 +102,12 @@ export function extractFeatures(
   const combinedText = `${job.title}\n${job.company}\n${job.location ?? ''}\n${job.description}`;
   const description = job.description ?? '';
 
+  const resolvedDaysOpen = job.daysOpen ?? parseRelativeDaysOpen(ats?.postedAt);
   const daysOpenLog =
-    typeof job.daysOpen === 'number' && Number.isFinite(job.daysOpen) && job.daysOpen >= 0
-      ? Math.log1p(job.daysOpen)
+    typeof resolvedDaysOpen === 'number' &&
+    Number.isFinite(resolvedDaysOpen) &&
+    resolvedDaysOpen >= 0
+      ? Math.log1p(resolvedDaysOpen)
       : (options?.defaultDaysOpenLog ?? NEUTRAL_DAYS_OPEN_LOG);
 
   const hasComp =

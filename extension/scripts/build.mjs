@@ -1,7 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
   copyFileSync,
-  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -23,16 +22,7 @@ function runNode(scriptPath, args = []) {
   });
 }
 
-// 1. Ensure icons exist
-const iconsReady = ['16', '48', '128'].every((s) =>
-  existsSync(resolve(rootDir, `public/icons/icon-${s}.png`)),
-);
-if (!iconsReady) {
-  console.log('[build] Generating MV3 extension icons...');
-  runNode(resolve(__dirname, 'generate-icons.mjs'));
-}
-
-// 2. Build Vite targets (pages first with emptyOutDir, then self-contained background & content)
+// 1. Build Vite targets (pages first with emptyOutDir, then self-contained background & content)
 const viteBin = resolve(rootDir, 'node_modules/vite/bin/vite.js');
 console.log('[build] Building popup + offscreen pages...');
 runNode(viteBin, ['build', '--config', 'vite.config.ts']);
@@ -43,20 +33,22 @@ runNode(viteBin, ['build', '--config', 'vite.background.config.ts']);
 console.log('[build] Building self-contained IIFE content script...');
 runNode(viteBin, ['build', '--config', 'vite.content.config.ts']);
 
-// 3. Copy matching onnxruntime-web WASM + MJS runtime assets to dist/transformers/
+// 2. Copy only JSEP onnxruntime-web WASM + MJS runtime assets to dist/transformers/
 mkdirSync(transformersDistDir, { recursive: true });
 const ortFiles = readdirSync(ortDistDir).filter((name) =>
-  /^ort-wasm.*\.(wasm|mjs)$/.test(name),
+  /^ort-wasm-simd-threaded\.jsep\.(wasm|mjs)$/.test(name),
 );
-if (ortFiles.length === 0) {
-  throw new Error(`No ort-wasm*.{wasm,mjs} files found in ${ortDistDir}`);
+if (ortFiles.length !== 2) {
+  throw new Error(
+    `Expected ort-wasm-simd-threaded.jsep.{wasm,mjs} in ${ortDistDir}, found: ${ortFiles.join(', ')}`,
+  );
 }
 for (const fileName of ortFiles) {
   copyFileSync(join(ortDistDir, fileName), join(transformersDistDir, fileName));
 }
 console.log(`[build] Copied ${ortFiles.length} ORT WASM/MJS assets to dist/transformers/`);
 
-// 4. Verify MV3 / No-CDN guardrails across dist/
+// 3. Verify MV3 / No-CDN guardrails across dist/
 function walkFiles(dir) {
   const results = [];
   for (const entry of readdirSync(dir)) {
@@ -101,7 +93,7 @@ if (/^\s*(import|export)\s/m.test(contentCode) || /\bimport\s*\(/.test(contentCo
   throw new Error('MV3 content script guardrail failed: ES import/export detected in dist/content.js');
 }
 
-// 5. Print summary of built file sizes
+// 4. Print summary of built file sizes
 console.log('[build] Build verification passed! Output summary:');
 let totalBytes = 0;
 for (const filePath of allDistFiles.sort()) {

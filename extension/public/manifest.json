@@ -35,7 +35,7 @@
   "content_scripts": [
     {
       "matches": [
-        "*://*.linkedin.com/jobs/*",
+        "*://*.linkedin.com/*",
         "*://boards.greenhouse.io/*",
         "*://job-boards.greenhouse.io/*",
         "*://jobs.lever.co/*",
@@ -54,7 +54,8 @@
         "https://job-boards.greenhouse.io/*",
         "https://jobs.lever.co/*",
         "https://jobs.ashbyhq.com/*"
-      ]
+      ],
+      "use_dynamic_url": true
     }
   ],
   "content_security_policy": {

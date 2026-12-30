@@ -463,8 +463,18 @@ def test_meta_model_schema_and_contract(
         for feat, w in head_spec["weights"].items():
             assert isinstance(w, (int, float)) and math.isfinite(w), f"{head_key}.{feat}={w}"
 
-    # No days_open_log leakage in primary ghost_head
-    assert "days_open_log" not in meta_model["ghost_head"]["weights"]
+    # Documented non-negative runtime prior for days_open_log (neutralized during offline eval)
+    assert meta_model["ghost_head"]["weights"]["days_open_log"] == pytest.approx(0.35)
+    assert "days_open_log" in distill_report["prior_overrides"]
+    assert distill_report["prior_overrides"]["days_open_log"]["weight"] == pytest.approx(0.35)
+
+    # Sign constraints enforced on scam_head
+    sw = meta_model["scam_head"]["weights"]
+    assert sw["text_scam_logit"] >= 0.0
+    assert sw["has_compensation"] <= 0.0
+    assert sw["has_company_logo"] <= 0.0
+    assert sw["urgent_language_score"] >= 0.0
+    assert sw["free_email_domain"] >= 0.0
 
     # Non-degenerate feature_stats
     assert len(meta_model["feature_stats"]) > 0
@@ -616,11 +626,14 @@ def test_anti_fabrication_metrics_match_recomputed(
         scam_probs.append(out["scam_score"])
     scam_probs_arr = np.asarray(scam_probs, dtype=np.float64)
 
+    # Neutralize days_open_log to train mean so offline days_open never leaks into metrics.
+    feats_test_neutral = feats_test.copy()
+    feats_test_neutral["days_open_log"] = meta_model["feature_stats"]["days_open_log"]["mean"]
     ghost_probs = []
     for i in np.where(ats_mask)[0]:
         out = score_with_meta_model_py(
             meta_model,
-            feats_test.iloc[i].to_dict(),
+            feats_test_neutral.iloc[i].to_dict(),
             {"scam": float(student_logits_test[i, 0]), "ghost": float(student_logits_test[i, 1])},
         )
         ghost_probs.append(out["ghost_score"])

@@ -15,6 +15,7 @@ import math
 import re
 import time
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
 from functools import cmp_to_key
 from pathlib import Path
 from typing import Any
@@ -80,7 +81,7 @@ _NEUTRAL_ZERO_FLAGS = frozenset(
 )
 
 # 19 urgency / scam regexes matching extension/src/extractors/features.ts verbatim.
-_URGENCY_SCAM_PATTERNS: tuple[re.Pattern[str], ...] = (
+URGENCY_SCAM_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bwire\s+transfer\b", re.IGNORECASE),
     re.compile(r"\bwestern\s+union\b", re.IGNORECASE),
     re.compile(r"\btelegram\b", re.IGNORECASE),
@@ -111,13 +112,13 @@ _URGENCY_SCAM_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\blimited\s+spots?\s+(?:left|available)\b", re.IGNORECASE),
 )
 
-_FREE_EMAIL_DOMAIN_REGEX = re.compile(
+FREE_EMAIL_DOMAIN_REGEX = re.compile(
     r"[a-z0-9._%+-]+@(?:gmail|yahoo|hotmail|outlook|protonmail|proton|icloud|aol|live|gmx)\.com\b",
     re.IGNORECASE,
 )
 
 # 10 boilerplate regexes matching extension/src/extractors/features.ts verbatim.
-_BOILERPLATE_PATTERNS: tuple[re.Pattern[str], ...] = (
+BOILERPLATE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bequal\s+opportunity\s+employer\b", re.IGNORECASE),
     re.compile(r"\bfast-paced\s+environment\b", re.IGNORECASE),
     re.compile(r"\bwear\s+many\s+hats\b", re.IGNORECASE),
@@ -133,22 +134,71 @@ _BOILERPLATE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bwe\s+accept\s+applications\s+on\s+an\s+ongoing\s+basis\b", re.IGNORECASE),
 )
 
-_COMPENSATION_REGEX = re.compile(
-    r"(\$\s?\d{2,3}(?:,\d{3})?(?:\.\d{2})?\s*(?:[-–—to]+\s*\$?\s?\d{2,3}(?:,\d{3})?(?:\.\d{2})?)?"
-    r"\s*(?:/?\s*(?:yr|year|annually|annual|hr|hour|hourly|mo|month|k)\b)?"
-    r"|\b\d{2,3}\s?k\s*(?:[-–—to]+\s*\$?\d{2,3}\s?k)\b"
-    r"|(?:€|£)\s?\d{2,3}(?:,\d{3})?(?:\s*[-–—to]+\s*(?:€|£)?\s?\d{2,3}(?:,\d{3})?)?)",
+_NUM_GUARD = r"(?!\d|\.\d|\s*[MBmb]\b|\s*(?:million|billion)\b)"
+_COMP_RANGE_SEP = r"\s*(?:[-–—]|\bto\b)\s*"
+_COMP_NUM_K = rf"\d{{1,3}}(?:,\d{{3}})*(?:\.\d{{2}})?(?:\s?k)?{_NUM_GUARD}"
+_COMP_UNIT_SUFFIX = (
+    r"(?:(?:\s*/\s*|\s+per\s+|\s+)"
+    r"(?:yr|year|annually|annual|hr|hour|hourly|mo|month|week|wk|day)\b)?"
+)
+
+COMPENSATION_REGEX = re.compile(
+    rf"(\$\s?{_COMP_NUM_K}(?:{_COMP_RANGE_SEP}\$?\s?{_COMP_NUM_K})?{_COMP_UNIT_SUFFIX}"
+    rf"|\b\d{{1,3}}\s?k{_NUM_GUARD}{_COMP_RANGE_SEP}\$?\d{{1,3}}\s?k{_NUM_GUARD}"
+    rf"|(?:€|£)\s?{_COMP_NUM_K}(?:{_COMP_RANGE_SEP}(?:€|£)?\s?{_COMP_NUM_K})?{_COMP_UNIT_SUFFIX})",
     re.IGNORECASE,
 )
 
-_SALARY_KEYWORDS_REGEX = re.compile(
+SALARY_KEYWORDS_REGEX = re.compile(
     r"\b(?:base salary|compensation range|pay range|salary range|hourly rate|annual salary)"
     r"\s*[:\-]?\s*([^\n]{3,80})",
     re.IGNORECASE,
 )
 
-_COMPENSATION_UNIT_CHECK_REGEX = re.compile(
-    r"\b(?:k|hr|hour|yr|year|annual|mo|month)\b", re.IGNORECASE
+COMPENSATION_UNIT_CHECK_REGEX = re.compile(
+    r"(?:\d\s?k\b|\b(?:k|hr|hour|hourly|yr|year|annually|annual|mo|month|week|wk|day)\b)",
+    re.IGNORECASE,
+)
+
+_RELATIVE_KEYWORD_RE = re.compile(
+    r"(?:^|\b(?:posted|reposted|active|listed|updated|published)\b[\s:,-]*)"
+    r"\b(today|just now|yesterday)\b",
+    re.IGNORECASE,
+)
+_RELATIVE_VERB_RE = re.compile(
+    r"\b(?:posted|reposted|active|listed|updated|published)\b"
+    r"(?:\s+(?:for|about|over|more\s+than|nearly|almost|since|on))?"
+    r"\s*(\d+(?:\.\d+)?)\+?\s*(minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?\b",
+    re.IGNORECASE,
+)
+_RELATIVE_AGO_RE = re.compile(
+    r"\b(\d+(?:\.\d+)?)\+?\s*(minute|min|hour|hr|day|week|wk|month|mo|year|yr)s?\s+ago\b",
+    re.IGNORECASE,
+)
+_LEADING_POSTING_VERB_RE = re.compile(
+    r"^(?:posted|reposted|active|listed|updated|published)(?:\s+on)?\s+",
+    re.IGNORECASE,
+)
+_UNIT_TO_DAYS: dict[str, float] = {
+    "minute": 1.0 / 1440.0,
+    "min": 1.0 / 1440.0,
+    "hour": 1.0 / 24.0,
+    "hr": 1.0 / 24.0,
+    "day": 1.0,
+    "week": 7.0,
+    "wk": 7.0,
+    "month": 30.0,
+    "mo": 30.0,
+    "year": 365.0,
+    "yr": 365.0,
+}
+_DATE_FORMATS: tuple[str, ...] = (
+    "%b %d, %Y",
+    "%B %d, %Y",
+    "%b %d %Y",
+    "%B %d %Y",
+    "%d %b %Y",
+    "%d %B %Y",
 )
 
 _REMOTE_REGEX = re.compile(
@@ -166,7 +216,7 @@ _STYLE_TAG_RE = re.compile(r"<style[\s\S]*?</style>", re.IGNORECASE)
 _NOSCRIPT_TAG_RE = re.compile(r"<noscript[\s\S]*?</noscript>", re.IGNORECASE)
 _BLOCK_TAG_RE = re.compile(r"<\s*(?:br|/p|/div|/li|/h[1-6]|/tr)\b[^>]*>", re.IGNORECASE)
 _LI_TAG_RE = re.compile(r"<\s*li\b[^>]*>", re.IGNORECASE)
-_ANY_TAG_RE = re.compile(r"<[^>]+>")
+_ANY_TAG_RE = re.compile(r"</?[a-zA-Z][^>]*>")
 _NUM_ENTITY_DEC_RE = re.compile(r"&#(\d+);")
 _NUM_ENTITY_HEX_RE = re.compile(r"&#x([0-9a-f]+);", re.IGNORECASE)
 
@@ -236,23 +286,19 @@ def html_to_clean_text(text: str | None) -> str:
     """Convert HTML fragment to clean plain text matching extension/src/extractors/utils.ts."""
     if not text:
         return ""
-    cleaned = _SCRIPT_TAG_RE.sub(" ", text)
+    # Decode HTML entities first so entity-encoded tags (common in Greenhouse payloads)
+    # are stripped cleanly. _ANY_TAG_RE only matches tag-shaped sequences (<[a-zA-Z]...).
+    cleaned = re.sub(r"&nbsp;", " ", text, flags=re.IGNORECASE)
+    cleaned = _NUM_ENTITY_DEC_RE.sub(_decode_dec_entity, cleaned)
+    cleaned = _NUM_ENTITY_HEX_RE.sub(_decode_hex_entity, cleaned)
+    cleaned = html.unescape(cleaned).replace("\xa0", " ")
+
+    cleaned = _SCRIPT_TAG_RE.sub(" ", cleaned)
     cleaned = _STYLE_TAG_RE.sub(" ", cleaned)
     cleaned = _NOSCRIPT_TAG_RE.sub(" ", cleaned)
     cleaned = _BLOCK_TAG_RE.sub("\n", cleaned)
-    cleaned = _LI_TAG_RE.sub("\n- ", cleaned)
+    cleaned = _LI_TAG_RE.sub("\n", cleaned)
     cleaned = _ANY_TAG_RE.sub(" ", cleaned)
-
-    cleaned = re.sub(r"&nbsp;", " ", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"&amp;", "&", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"&lt;", "<", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"&gt;", ">", cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"&quot;", '"', cleaned, flags=re.IGNORECASE)
-    cleaned = re.sub(r"&#39;|&apos;", "'", cleaned, flags=re.IGNORECASE)
-    cleaned = _NUM_ENTITY_DEC_RE.sub(_decode_dec_entity, cleaned)
-    cleaned = _NUM_ENTITY_HEX_RE.sub(_decode_hex_entity, cleaned)
-    # Catch any remaining common named entities cleanly.
-    cleaned = html.unescape(cleaned)
     return normalize_whitespace(cleaned)
 
 
@@ -261,22 +307,93 @@ def detect_compensation(text: str) -> dict[str, Any]:
     if not text:
         return {"hasCompensation": False}
 
-    kw_match = _SALARY_KEYWORDS_REGEX.search(text)
+    kw_match = SALARY_KEYWORDS_REGEX.search(text)
     if kw_match and kw_match.group(1):
-        range_match = _COMPENSATION_REGEX.search(kw_match.group(1))
+        range_match = COMPENSATION_REGEX.search(kw_match.group(1))
         if range_match and range_match.group(0):
             return {
                 "hasCompensation": True,
                 "compensationText": range_match.group(0).strip(),
             }
 
-    direct_match = _COMPENSATION_REGEX.search(text)
+    direct_match = COMPENSATION_REGEX.search(text)
     if direct_match and direct_match.group(0):
         matched = direct_match.group(0).strip()
-        if re.search(r"\d{3}", matched) or _COMPENSATION_UNIT_CHECK_REGEX.search(matched):
+        if re.search(r"\d{3}", matched) or COMPENSATION_UNIT_CHECK_REGEX.search(matched):
             return {"hasCompensation": True, "compensationText": matched}
 
     return {"hasCompensation": False}
+
+
+def parse_iso_days_open(
+    posted_at: str | None,
+    now_dt: datetime | None = None,
+) -> float | None:
+    """Parse an ISO-8601 posting timestamp into elapsed days open in [0, 3650]."""
+    if not posted_at:
+        return None
+    raw = posted_at.strip()
+    if raw.endswith("Z"):
+        raw = f"{raw[:-1]}+00:00"
+    try:
+        dt = datetime.fromisoformat(raw)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=UTC)
+    ref = (now_dt or datetime.now(UTC)).astimezone(UTC)
+    diff_days = (ref - dt.astimezone(UTC)).total_seconds() / 86_400.0
+    if diff_days < -1 or diff_days > 3650:
+        return None
+    return max(0.0, round(diff_days, 1))
+
+
+def parse_relative_days_open(
+    raw_text: str | None,
+    now_dt: datetime | None = None,
+) -> float | None:
+    """Parse anchored posting-age text or dates into elapsed days open.
+
+    Bare durations without a leading posting verb or trailing 'ago' return None so
+    job-description phrases like 'first 90 days' or '5+ years experience' are rejected.
+    """
+    if not raw_text:
+        return None
+    cleaned = raw_text.strip()
+    if not cleaned:
+        return None
+
+    ref = (now_dt or datetime.now(UTC)).astimezone(UTC)
+
+    # ISO-8601 dates / timestamps (with optional leading posting verb).
+    date_candidate = _LEADING_POSTING_VERB_RE.sub("", cleaned).strip()
+    iso_days = parse_iso_days_open(date_candidate, ref)
+    if iso_days is not None:
+        return iso_days
+
+    for fmt in _DATE_FORMATS:
+        try:
+            dt = datetime.strptime(date_candidate, fmt).replace(tzinfo=UTC)
+        except ValueError:
+            continue
+        diff_days = (ref - dt).total_seconds() / 86_400.0
+        if -1.0 <= diff_days < 3650.0:
+            return max(0.0, round(diff_days, 1))
+        return None
+
+    kw_match = _RELATIVE_KEYWORD_RE.search(cleaned)
+    if kw_match:
+        return 1.0 if kw_match.group(1).lower() == "yesterday" else 0.0
+
+    rel_match = _RELATIVE_AGO_RE.search(cleaned) or _RELATIVE_VERB_RE.search(cleaned)
+    if rel_match:
+        value = float(rel_match.group(1))
+        unit = rel_match.group(2).lower()
+        days = value * _UNIT_TO_DAYS[unit]
+        if 0.0 <= days < 3650.0:
+            return days
+
+    return None
 
 
 def detect_remote(text: str) -> bool:
@@ -297,7 +414,7 @@ def compute_urgent_language_score(text: str) -> float:
     """Compute urgency/scam cue intensity in [0, 1], saturating at 4+ distinct cues."""
     if not text:
         return 0.0
-    hits = sum(1 for pattern in _URGENCY_SCAM_PATTERNS if pattern.search(text))
+    hits = sum(1 for pattern in URGENCY_SCAM_PATTERNS if pattern.search(text))
     if hits == 0:
         return 0.0
     return min(1.0, _js_round_3(hits / 4.0))
@@ -307,7 +424,7 @@ def detect_free_email_domain(text: str) -> int:
     """Return 1 if a personal/free webmail contact address appears in text, else 0."""
     if not text:
         return 0
-    return 1 if _FREE_EMAIL_DOMAIN_REGEX.search(text) else 0
+    return 1 if FREE_EMAIL_DOMAIN_REGEX.search(text) else 0
 
 
 def compute_boilerplate_ratio(description: str) -> float:
@@ -332,7 +449,7 @@ def compute_boilerplate_ratio(description: str) -> float:
                 seen.add(sentence)
         duplicate_ratio = duplicates / len(sentences)
 
-    cue_hits = sum(1 for pattern in _BOILERPLATE_PATTERNS if pattern.search(description))
+    cue_hits = sum(1 for pattern in BOILERPLATE_PATTERNS if pattern.search(description))
     cue_ratio = min(1.0, cue_hits / 5.0)
     return min(1.0, _js_round_3(duplicate_ratio * 0.55 + cue_ratio * 0.65))
 
@@ -344,6 +461,24 @@ def _get_field(mapping: Mapping[str, Any] | None, camel: str, snake: str) -> Any
         return mapping[camel]
     if snake in mapping:
         return mapping[snake]
+    return None
+
+
+def _resolve_days_open(
+    job: Mapping[str, Any],
+    ats: Mapping[str, Any] | None = None,
+) -> float | None:
+    raw_days = _get_field(job, "daysOpen", "days_open")
+    if (
+        isinstance(raw_days, (int, float))
+        and not isinstance(raw_days, bool)
+        and math.isfinite(raw_days)
+        and raw_days >= 0
+    ):
+        return float(raw_days)
+    ats_posted = _get_field(ats, "postedAt", "posted_at")
+    if isinstance(ats_posted, str):
+        return parse_iso_days_open(ats_posted)
     return None
 
 
@@ -359,16 +494,10 @@ def extract_features(
     description = str(job.get("description") or "")
     combined_text = f"{title}\n{company}\n{location}\n{description}"
 
-    raw_days = _get_field(job, "daysOpen", "days_open")
-    if (
-        isinstance(raw_days, (int, float))
-        and not isinstance(raw_days, bool)
-        and math.isfinite(raw_days)
-        and raw_days >= 0
-    ):
-        days_open_log = math.log1p(float(raw_days))
-    else:
-        days_open_log = float(default_days_open_log)
+    resolved_days = _resolve_days_open(job, ats)
+    days_open_log = (
+        math.log1p(resolved_days) if resolved_days is not None else float(default_days_open_log)
+    )
 
     job_has_comp = _get_field(job, "hasCompensation", "has_compensation")
     ats_has_comp = _get_field(ats, "hasCompensation", "has_compensation")
@@ -404,13 +533,15 @@ def extract_features(
 def build_head_tail_text(
     title: str,
     description: str,
-    company: str,
-    max_chars: int = 4000,
+    company: str = "",
+    max_chars: int = 32_000,
 ) -> str:
-    """Format job fields preserving head and tail when text exceeds max_chars."""
-    header = " — ".join(part for part in (title.strip(), company.strip()) if part)
-    body = description.strip()
-    full = f"{header}\n\n{body}" if header else body
+    """Format job fields identically to training/dataset.py (_build_clean_text).
+
+    ``company`` is retained only for backwards compatibility and intentionally omitted.
+    """
+    del company
+    full = f"{title.strip()}\n{description.strip()}"
     if len(full) <= max_chars:
         return full
     head_len = math.floor(max_chars * 0.55)
@@ -421,9 +552,9 @@ def build_head_tail_text(
 
 def truncate_head_tail_token_ids(
     ids: Sequence[int],
-    max_length: int,
-    head_tokens: int,
-    tail_tokens: int,
+    max_length: int = 512,
+    head_tokens: int = 256,
+    tail_tokens: int = 256,
     cls_token_id: int | None = None,
     sep_token_id: int | None = None,
 ) -> list[int]:
@@ -523,6 +654,11 @@ def describe_feature(
     if feature == "has_compensation":
         comp_text = _get_field(ctx, "compensationText", "compensation_text")
         if raw_value > 0:
+            if direction == "increases_risk":
+                return {
+                    "label": "Pay range note",
+                    "detail": "Listed pay range did not reduce risk under this head",
+                }
             detail = (
                 f"Compensation listed ({comp_text})"
                 if comp_text
@@ -626,6 +762,9 @@ def _evaluate_head(
             continue
 
         if raw_value == 0.0 and feature in _NEUTRAL_ZERO_FLAGS:
+            continue
+
+        if feature == "has_compensation" and raw_value > 0.0 and contribution > 0.0:
             continue
 
         direction = "increases_risk" if contribution >= 0 else "decreases_risk"
@@ -771,6 +910,7 @@ class GhostJobScorer:
         self.is_placeholder_model = bool(self.spec.get("is_placeholder", False))
         self.session: Any | None = None
         self.tokenizer: Any | None = None
+        self._has_token_type_ids = False
         self.backend = "metadata-only"
         self.model_mode = "heuristic_fallback"
         self.cold_load_ms = 0.0
@@ -782,6 +922,9 @@ class GhostJobScorer:
         if session is not None and tokenizer is not None:
             self.session = session
             self.tokenizer = tokenizer
+            self._has_token_type_ids = "token_type_ids" in {
+                inp.name for inp in self.session.get_inputs()
+            }
             self.backend = "onnxruntime-cpu"
             self.model_mode = "onnx"
             self.cold_load_ms = (time.perf_counter() - t0) * 1000.0
@@ -793,10 +936,17 @@ class GhostJobScorer:
                     import onnxruntime as ort
                     from tokenizers import Tokenizer
 
+                    opts = ort.SessionOptions()
+                    opts.intra_op_num_threads = 2
+                    opts.inter_op_num_threads = 1
                     self.session = ort.InferenceSession(
                         str(onnx_path),
+                        sess_options=opts,
                         providers=["CPUExecutionProvider"],
                     )
+                    self._has_token_type_ids = "token_type_ids" in {
+                        inp.name for inp in self.session.get_inputs()
+                    }
                     self.tokenizer = Tokenizer.from_file(str(tok_path))
                     self.backend = "onnxruntime-cpu"
                     self.model_mode = "onnx"
@@ -845,12 +995,11 @@ class GhostJobScorer:
 
         ids_arr = np.asarray([input_ids], dtype=np.int64)
         mask_arr = np.ones_like(ids_arr, dtype=np.int64)
-        input_names = {inp.name for inp in self.session.get_inputs()}
         feeds: dict[str, np.ndarray] = {
             "input_ids": ids_arr,
             "attention_mask": mask_arr,
         }
-        if "token_type_ids" in input_names:
+        if self._has_token_type_ids:
             feeds["token_type_ids"] = np.zeros_like(ids_arr, dtype=np.int64)
 
         outputs = self.session.run(None, feeds)
@@ -861,12 +1010,10 @@ class GhostJobScorer:
         self,
         job: Mapping[str, Any],
         ats: Mapping[str, Any] | None = None,
-        default_days_open_log: float = NEUTRAL_DAYS_OPEN_LOG,
+        default_days_open_log: float | None = None,
     ) -> dict[str, Any]:
         """Score a job posting dict and return calibrated scores, reasons, and telemetry."""
         t0 = time.perf_counter()
-        features = extract_features(job, ats=ats, default_days_open_log=default_days_open_log)
-
         text_logits = {"scam": 0.0, "ghost": 0.0}
         active_mode = self.model_mode
         active_backend = self.backend
@@ -885,7 +1032,19 @@ class GhostJobScorer:
                 err_msg = f"ONNX inference failed ({exc}); fell back to metadata-only scoring."
                 active_notice = f"{active_notice} {err_msg}" if active_notice else err_msg
 
-        raw_days = _get_field(job, "daysOpen", "days_open")
+        active_spec = DEFAULT_META_MODEL if active_mode == "heuristic_fallback" else self.spec
+        resolved_default_days_log = (
+            float(default_days_open_log)
+            if default_days_open_log is not None
+            else float(
+                active_spec.get("feature_stats", {})
+                .get("days_open_log", {})
+                .get("mean", NEUTRAL_DAYS_OPEN_LOG)
+            )
+        )
+        features = extract_features(job, ats=ats, default_days_open_log=resolved_default_days_log)
+
+        resolved_days = _resolve_days_open(job, ats)
         comp_info = detect_compensation(str(job.get("description") or ""))
         comp_text = _get_field(job, "compensationText", "compensation_text") or comp_info.get(
             "compensationText"
@@ -894,12 +1053,12 @@ class GhostJobScorer:
             "modelMode": active_mode,
             "descriptionLength": len(str(job.get("description") or "")),
         }
-        if isinstance(raw_days, (int, float)) and not isinstance(raw_days, bool):
-            context["daysOpen"] = float(raw_days)
+        if resolved_days is not None:
+            context["daysOpen"] = resolved_days
         if comp_text:
             context["compensationText"] = str(comp_text)
 
-        scored = score_with_meta_model(self.spec, features, text_logits, context=context)
+        scored = score_with_meta_model(active_spec, features, text_logits, context=context)
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         return {

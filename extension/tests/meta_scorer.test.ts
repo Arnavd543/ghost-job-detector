@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { extractFeatures } from '../src/extractors/features';
 import {
   DEFAULT_META_MODEL,
   getRiskTier,
@@ -8,7 +9,7 @@ import {
   sigmoid,
   standardize,
 } from '../src/meta_scorer';
-import type { FeatureVector, MetaModelSpec } from '../src/types';
+import type { ExtractedJob, FeatureVector, MetaModelSpec } from '../src/types';
 
 function loadRealMetaModel(): MetaModelSpec {
   const path = resolve(process.cwd(), 'public/models/meta_model.json');
@@ -39,7 +40,10 @@ describe('meta_model.json schema compliance', () => {
     expect(spec.temperature.scam).toBeGreaterThan(0);
     expect(spec.temperature.ghost).toBeGreaterThan(0);
     expect(spec.scam_head.weights.text_scam_logit).toBeGreaterThan(0);
+    expect(spec.scam_head.weights.has_compensation).toBeLessThanOrEqual(0);
     expect(spec.ghost_head.weights.text_ghost_logit).toBeGreaterThan(0);
+    expect(spec.ghost_head.weights.has_compensation).toBeLessThanOrEqual(0);
+    expect(spec.ghost_head.weights.days_open_log).toBeGreaterThan(0);
     expect(spec.ghost_head.weights.repost_signal).toBeGreaterThan(0);
     expect(spec.ghost_head.weights.ats_missing).toBeGreaterThan(0);
     expect(spec.thresholds.low).toBeLessThan(spec.thresholds.high);
@@ -118,6 +122,53 @@ describe('monotonicity invariants', () => {
       { scam: 0, ghost: 0 },
     );
     expect(stale.ghostScore).toBeGreaterThan(fresh.ghostScore);
+  });
+
+  it('real meta_model: daysOpen=180 strictly exceeds daysOpen=3 and unknown daysOpen is neutral', () => {
+    const baseJob: ExtractedJob = {
+      platform: 'greenhouse',
+      url: 'https://boards.greenhouse.io/acme/jobs/1',
+      title: 'Backend Engineer',
+      company: 'Acme',
+      description: 'Build reliable distributed APIs and databases for production workloads.',
+      extractedAt: Date.now(),
+    };
+    const meanDaysOpenLog = realSpec.feature_stats.days_open_log!.mean;
+
+    const fresh = scoreWithMetaModel(
+      realSpec,
+      extractFeatures({ ...baseJob, daysOpen: 3 }, undefined, {
+        defaultDaysOpenLog: meanDaysOpenLog,
+      }),
+      { scam: 0, ghost: 0 },
+    );
+    const stale = scoreWithMetaModel(
+      realSpec,
+      extractFeatures({ ...baseJob, daysOpen: 180 }, undefined, {
+        defaultDaysOpenLog: meanDaysOpenLog,
+      }),
+      { scam: 0, ghost: 0 },
+    );
+    expect(stale.ghostScore).toBeGreaterThan(fresh.ghostScore);
+
+    const unknownFeatures = extractFeatures({ ...baseJob, daysOpen: undefined }, undefined, {
+      defaultDaysOpenLog: meanDaysOpenLog,
+    });
+    expect(unknownFeatures.days_open_log).toBe(meanDaysOpenLog);
+    const unknownScored = scoreWithMetaModel(realSpec, unknownFeatures, { scam: 0, ghost: 0 });
+    const zeroWeightSpec: MetaModelSpec = {
+      ...realSpec,
+      ghost_head: {
+        ...realSpec.ghost_head,
+        weights: { ...realSpec.ghost_head.weights, days_open_log: 0 },
+      },
+    };
+    const zeroWeightScored = scoreWithMetaModel(zeroWeightSpec, unknownFeatures, {
+      scam: 0,
+      ghost: 0,
+    });
+    expect(Math.abs(unknownScored.ghostScore - zeroWeightScored.ghostScore)).toBeLessThan(1e-12);
+    expect(unknownScored.reasons.some((r) => r.feature === 'days_open_log')).toBe(false);
   });
 
   it('real meta_model: increasing text logits strictly increases both risk scores', () => {
@@ -233,5 +284,56 @@ describe('reason attribution', () => {
     const details = result.reasons.map((r) => r.detail).join(' | ');
     expect(details).toContain('webmail');
     expect(details).toContain('90 days');
+  });
+
+  it('never labels positive has_compensation weight as "Salary disclosed" increasing risk, and labels negative weight as "Salary disclosed" decreasing risk', () => {
+    const baseSpec: MetaModelSpec = {
+      version: 'test',
+      model_name: 'test',
+      max_length: 512,
+      head_tokens: 256,
+      tail_tokens: 256,
+      temperature: { scam: 1.0, ghost: 1.0 },
+      scam_head: {
+        intercept: 0,
+        weights: { has_compensation: 0.75 },
+        platt_a: 1.0,
+        platt_b: 0.0,
+      },
+      ghost_head: {
+        intercept: 0,
+        weights: {},
+        platt_a: 1.0,
+        platt_b: 0.0,
+      },
+      feature_stats: {},
+      thresholds: { low: 0.35, high: 0.65 },
+    };
+
+    const posRes = scoreWithMetaModel(
+      baseSpec,
+      { ...cleanFeatures, has_compensation: 1 },
+      { scam: 0, ghost: 0 },
+      { compensationText: '$120k - $150k' },
+    );
+    const posComp = posRes.reasons.find((r) => r.feature === 'has_compensation');
+    expect(posComp).toBeDefined();
+    expect(posComp?.direction).toBe('increases_risk');
+    expect(posComp?.label).not.toBe('Salary disclosed');
+
+    const negSpec: MetaModelSpec = {
+      ...baseSpec,
+      scam_head: { ...baseSpec.scam_head, weights: { has_compensation: -0.75 } },
+    };
+    const negRes = scoreWithMetaModel(
+      negSpec,
+      { ...cleanFeatures, has_compensation: 1 },
+      { scam: 0, ghost: 0 },
+      { compensationText: '$120k - $150k' },
+    );
+    const negComp = negRes.reasons.find((r) => r.feature === 'has_compensation');
+    expect(negComp).toBeDefined();
+    expect(negComp?.direction).toBe('decreases_risk');
+    expect(negComp?.label).toBe('Salary disclosed');
   });
 });

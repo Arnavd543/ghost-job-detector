@@ -315,7 +315,8 @@ export class RiskBadgeController {
   private host: HTMLElement | null = null;
   private shadow: ShadowRoot | null = null;
   private expanded = false;
-  private dismissed = false;
+  private dismissedKey: string | null = null;
+  private lastKey: string | null = null;
   private lastResult: ScoreResult | null = null;
 
   private ensureRoot(): ShadowRoot {
@@ -372,8 +373,20 @@ export class RiskBadgeController {
     return header;
   }
 
-  public showLoading(message = 'Analyzing job posting locally...'): void {
-    if (this.dismissed) return;
+  public showLoading(message = 'Analyzing job posting locally...', key?: string): void {
+    const effectiveKey = key ?? this.lastKey;
+    if (effectiveKey && this.dismissedKey !== null && effectiveKey === this.dismissedKey) {
+      return;
+    }
+    if (!effectiveKey && this.dismissedKey !== null) {
+      return;
+    }
+    if (key) {
+      if (this.dismissedKey !== null && key !== this.dismissedKey) {
+        this.dismissedKey = null;
+      }
+      this.lastKey = key;
+    }
     const card = document.createElement('div');
     card.className = 'card';
     card.appendChild(this.buildHeader(() => this.dismiss()));
@@ -390,8 +403,20 @@ export class RiskBadgeController {
     this.renderShell(card);
   }
 
-  public showError(errorMessage: string): void {
-    if (this.dismissed) return;
+  public showError(errorMessage: string, key?: string): void {
+    const effectiveKey = key ?? this.lastKey;
+    if (effectiveKey && this.dismissedKey !== null && effectiveKey === this.dismissedKey) {
+      return;
+    }
+    if (!effectiveKey && this.dismissedKey !== null) {
+      return;
+    }
+    if (key) {
+      if (this.dismissedKey !== null && key !== this.dismissedKey) {
+        this.dismissedKey = null;
+      }
+      this.lastKey = key;
+    }
     const card = document.createElement('div');
     card.className = 'card';
     card.appendChild(this.buildHeader(() => this.dismiss()));
@@ -405,8 +430,15 @@ export class RiskBadgeController {
   }
 
   public showScore(result: ScoreResult): void {
+    const key = result.jobMeta?.url || result.contentHash;
+    if (this.dismissedKey !== null && key === this.dismissedKey) {
+      return;
+    }
+    if (this.dismissedKey !== null && key !== this.dismissedKey) {
+      this.dismissedKey = null;
+    }
+    this.lastKey = key;
     this.lastResult = result;
-    this.dismissed = false;
     this.renderScoreCard(result);
   }
 
@@ -533,7 +565,7 @@ export class RiskBadgeController {
   }
 
   public dismiss(): void {
-    this.dismissed = true;
+    this.dismissedKey = this.lastKey ?? '__dismissed__';
     this.remove();
   }
 

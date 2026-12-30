@@ -23,6 +23,7 @@ from export.to_onnx import (
     StudentLogitsWrapper,
     run_node_ort_runner,
     sha256_file,
+    stage_artifacts,
 )
 from training.dataset import load_unified_splits, pretokenize_head_tail
 
@@ -305,3 +306,28 @@ def test_python_ort_vs_node_wasm_parity() -> None:
     rho_g = float(spearmanr(py_int8[:, 1], nd_int8[:, 1]).statistic)
     assert rho_s >= 0.98, f"INT8 Python vs Node scam rho {rho_s:.4f} < 0.98"
     assert rho_g >= 0.98, f"INT8 Python vs Node ghost rho {rho_g:.4f} < 0.98"
+
+
+def test_stage_artifacts_minifies_tokenizer_and_skips_extension(tmp_path: Path) -> None:
+    ext_dir = tmp_path / "ext_models"
+    space_dir = tmp_path / "space_models"
+    space_reports_dir = tmp_path / "space_reports"
+    staged = stage_artifacts(
+        DEFAULT_INT8_ONNX,
+        ckpt_dir=DEFAULT_CKPT_DIR,
+        ext_models_dir=ext_dir,
+        space_models_dir=space_dir,
+        space_reports_dir=space_reports_dir,
+        include_extension=False,
+    )
+    assert not ext_dir.exists()
+    tok_path = space_dir / "tokenizer.json"
+    raw_src_size = (DEFAULT_CKPT_DIR / "tokenizer.json").stat().st_size
+    assert tok_path.is_file()
+    tok_bytes = tok_path.read_bytes()
+    assert b"\n  " not in tok_bytes
+    assert len(tok_bytes) <= raw_src_size
+
+    manifest = staged["manifest"]
+    assert manifest["files"]["tokenizer.json"]["size_bytes"] == len(tok_bytes)
+    assert manifest["files"]["tokenizer.json"]["sha256"] == sha256_file(tok_path)

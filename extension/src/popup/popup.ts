@@ -128,6 +128,16 @@ function renderScoreResult(container: HTMLElement, result: ScoreResult): void {
   }
 }
 
+function normalizeUrlForCompare(url: string): string {
+  try {
+    const parsed = new URL(url);
+    parsed.hash = '';
+    return parsed.href;
+  } catch {
+    return url.split('#')[0] ?? url;
+  }
+}
+
 async function initPopup(): Promise<void> {
   const statusPill = document.getElementById('runtime-pill');
   const currentResultEl = document.getElementById('current-result');
@@ -164,7 +174,12 @@ async function initPopup(): Promise<void> {
         tabId: activeTab?.id,
       })) as ExtensionResponse<ScoreResult | null> | undefined;
 
-      if (res?.ok && res.data) {
+      const scoreUrl = res?.ok ? res.data?.jobMeta?.url : undefined;
+      const tabUrl = activeTab?.url;
+      const urlMatches =
+        !tabUrl || !scoreUrl || normalizeUrlForCompare(tabUrl) === normalizeUrlForCompare(scoreUrl);
+
+      if (res?.ok && res.data && urlMatches) {
         renderScoreResult(currentResultEl, res.data);
       } else {
         const p = document.createElement('p');
