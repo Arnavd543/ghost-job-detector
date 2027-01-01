@@ -11,3 +11,4 @@ extension/dist/
 .ruff_cache/
 *.pyc
 .DS_Store
+NOTES/
